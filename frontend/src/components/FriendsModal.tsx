@@ -161,7 +161,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({ isOpen, onClose, cur
       if (realFriends.length >= 4) {
         setFriends(realFriends);
         if (!activeFriend && realFriends[0]) {
-          setActiveFriend(realFriends[0]);
+          void selectFriend(realFriends[0]);
         }
       } else {
         const merged = [...realFriends];
@@ -172,13 +172,15 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({ isOpen, onClose, cur
         }
         setFriends(merged);
         if (!activeFriend && merged[0]) {
-          setActiveFriend(merged[0]);
+          void selectFriend(merged[0]);
         }
       }
     } catch (err) {
       console.error('Failed to load friends:', err);
       setFriends(DEMO_FRIENDS);
-      if (!activeFriend) setActiveFriend(DEMO_FRIENDS[0]);
+      if (!activeFriend && DEMO_FRIENDS[0]) {
+        void selectFriend(DEMO_FRIENDS[0]);
+      }
     }
   };
 
@@ -191,6 +193,19 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({ isOpen, onClose, cur
       const handleDirectMessage = (msg: DirectMessage) => {
         setChatMessages(prev => {
           if (prev.some(m => m.id === msg.id)) return prev;
+          // If this is the server echo of our own optimistic message, replace the local placeholder
+          const localIdx = prev.findIndex(
+            m =>
+              m.id.startsWith('local-') &&
+              m.senderId === msg.senderId &&
+              m.receiverId === msg.receiverId &&
+              m.content === msg.content
+          );
+          if (localIdx !== -1) {
+            const copy = [...prev];
+            copy[localIdx] = { ...copy[localIdx], ...msg };
+            return copy;
+          }
           if (
             (msg.senderId === activeFriend?.id && msg.receiverId === currentUser.id) ||
             (msg.senderId === currentUser.id && msg.receiverId === activeFriend?.id)
@@ -305,8 +320,9 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({ isOpen, onClose, cur
 
   const sendMessageContent = async (content: string, isGift = false) => {
     if (!activeFriend || !content.trim()) return;
+    const localId = `local-${Date.now()}`;
     const newMsg: DirectMessage = {
-      id: `local-${Date.now()}`,
+      id: localId,
       senderId: currentUser.id,
       receiverId: activeFriend.id,
       content: content.trim(),
@@ -319,7 +335,17 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({ isOpen, onClose, cur
 
     if (!activeFriend.id.startsWith('demo-')) {
       try {
-        await api.sendDirectMessage(activeFriend.id, content.trim());
+        const res = await api.sendDirectMessage(activeFriend.id, content.trim());
+        const saved: DirectMessage | undefined = res?.data;
+        if (saved?.id) {
+          setChatMessages(prev => {
+            // If socket event already replaced or added saved.id, remove any leftover localId
+            if (prev.some(m => m.id === saved.id)) {
+              return prev.filter(m => m.id !== localId);
+            }
+            return prev.map(m => (m.id === localId ? { ...m, ...saved, isGift } : m));
+          });
+        }
       } catch (err: any) {
         console.warn('Could not deliver message via API:', err);
       }

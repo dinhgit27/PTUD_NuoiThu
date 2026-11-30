@@ -135,6 +135,15 @@ export class QuestService {
           }
         });
 
+        // Notify client on every progress update so QuestModal progress bar updates live
+        io.to(`user_${userId}`).emit('quest_updated', {
+          questId: quest.id,
+          actionType,
+          progress: updatedUq.progress,
+          targetCount: quest.targetCount,
+          isCompleted
+        });
+
         // Notify client if newly completed
         if (isCompleted && (!uq || !uq.isCompleted)) {
           io.to(`user_${userId}`).emit('quest_completed', {

@@ -197,6 +197,7 @@ export const api = {
   recommendBackground: (id: string, isRecommended: boolean) => apiClient.patch(`/admin/backgrounds/${id}/recommend`, { isRecommended }),
   getSystemStats: () => apiClient.get('/admin/stats'),
   getAdminAnalytics: () => apiClient.get('/admin/analytics'),
+  runLoadTest1000: () => apiClient.post('/admin/load-test-1000'),
   getAdminUsers: (params: { page?: number; pageSize?: number; search?: string; role?: string; status?: string } = {}) =>
     apiClient.get('/admin/users', { params }),
   getUserViolations: (id: string) => apiClient.get(`/admin/users/${id}/violations`),

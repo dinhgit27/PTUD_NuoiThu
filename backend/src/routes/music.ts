@@ -188,16 +188,21 @@ router.post('/select', requireAuth, async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Vui lòng cung cấp bài nhạc muốn chọn.' });
     }
 
-    const updated = await prisma.userPreference.update({
+    const updated = await prisma.userPreference.upsert({
       where: { userId },
-      data: {
+      update: {
+        selectedMusicTrack: typeof track === 'string' ? track : JSON.stringify(track),
+        favMusicGenre: track.category || 'Lo-fi'
+      },
+      create: {
+        userId,
         selectedMusicTrack: typeof track === 'string' ? track : JSON.stringify(track),
         favMusicGenre: track.category || 'Lo-fi'
       }
     });
 
     // Track quest progress
-    void QuestService.recordActionProgress(userId, 'MUSIC', 1);
+    await QuestService.recordActionProgress(userId, 'MUSIC', 1);
 
     res.json({
       message: `Đã chọn bài hát "${track.title}" làm nhạc nền thư giãn!`,

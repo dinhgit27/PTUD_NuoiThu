@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { io } from '../server';
+import { QuestService } from '../services/questService';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -292,6 +293,9 @@ router.post('/:friendId/messages', requireAuth, async (req: AuthRequest, res: Re
       ...savedMessage,
       senderName
     });
+
+    // Ghi nhận tiến độ nhiệm vụ CHAT
+    await QuestService.recordActionProgress(userId, 'CHAT', 1);
 
     res.status(201).json(savedMessage);
   } catch (error: any) {

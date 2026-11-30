@@ -67,7 +67,7 @@ export const App: React.FC = () => {
   const [petTypes, setPetTypes] = useState<PetType[]>([]);
   const [ownedPetTypeIds, setOwnedPetTypeIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<
-    'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'DEPARTMENT' | 'QUESTS' | 'SETTINGS' | 'ADMIN'
+    'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'DEPARTMENT' | 'QUESTS' | 'PROFILE' | 'SETTINGS' | 'ADMIN'
   >('PET');
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -93,6 +93,16 @@ export const App: React.FC = () => {
   const [currentMood, setCurrentMood] = useState<EmotionScanResult | null>(() => getLastMoodResult());
   const [isEmotionScanning, setIsEmotionScanning] = useState(false);
   useEffect(() => subscribeAddressing(setAddressingConfig), []);
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const customEv = ev as CustomEvent<EmotionScanResult>;
+      if (customEv.detail) {
+        setCurrentMood(customEv.detail);
+      }
+    };
+    window.addEventListener('officepet-mood-scanned', handler);
+    return () => window.removeEventListener('officepet-mood-scanned', handler);
+  }, []);
   useEffect(() => {
     if (user) {
       const nextAddr = extractAddressingFromUser(user);
@@ -460,25 +470,44 @@ export const App: React.FC = () => {
     showTemporarySpeechBubble(bubbleMsg, 5000);
   }, [handlePetStateChange, showTemporarySpeechBubble]);
 
-  const triggerMoodReaction = useCallback((res: EmotionScanResult) => {
+  const triggerMoodReaction = useCallback((res: EmotionScanResult, isManual = false) => {
     setCurrentMood(res);
+    const bubbleText = `${res.emoji} [${res.labelVi} • ${res.confidence}%] ${res.speechText}`;
     if (res.emotion === 'Anger' || res.emotion === 'Disgust') {
-      handleInteraction('DRINKING', res.speechText);
+      handleInteraction('DRINKING', bubbleText);
       if (isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
     } else if (res.emotion === 'Sadness') {
-      handleInteraction('PETTING', res.speechText);
+      handleInteraction('PETTING', bubbleText);
       if (isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
-    } else if (res.emotion === 'Happiness') {
-      handleInteraction('HAPPY', res.speechText);
+    } else if (res.emotion === 'Happiness' || res.emotion === 'Fear') {
+      handleInteraction('HAPPY', bubbleText);
       if (isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
     } else if (res.emotion === 'Surprise') {
-      handleInteraction('WAVING', res.speechText);
+      handleInteraction('WAVING', bubbleText);
+      if (isManual && isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
+    } else if (isManual) {
+      showTemporarySpeechBubble(bubbleText, 5000);
     }
-  }, [handleInteraction]);
+  }, [handleInteraction, showTemporarySpeechBubble]);
+
+  const handleManualEmotionScan = useCallback(async () => {
+    if (isEmotionScanning) return;
+    setIsEmotionScanning(true);
+    try {
+      const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
+      if (res) {
+        triggerMoodReaction(res, true);
+      } else {
+        showTemporarySpeechBubble('📷 Không tìm thấy khuôn mặt hoặc webcam đang bận/bị che!', 4500);
+      }
+    } finally {
+      setIsEmotionScanning(false);
+    }
+  }, [isEmotionScanning, triggerMoodReaction, showTemporarySpeechBubble]);
 
   // Periodic Emotion Burst Scan (Runs only when enabled; camera turns on ~1.5s then shuts off completely)
   useEffect(() => {
-    if (!user || user.role !== 'USER' || !pet) return;
+    if (!user || !pet) return;
     if (!addressingConfig.aiEmotionScanEnabled) return;
 
     const intervalSec = Math.max(10, Math.min(600, Number(addressingConfig.emotionScanInterval) || 30));
@@ -488,8 +517,8 @@ export const App: React.FC = () => {
       if (!cfg.aiEmotionScanEnabled || isDndActive(cfg)) return;
       setIsEmotionScanning(true);
       try {
-        const res = await burstScanEmotion({ maxWaitMs: 3000, sampleFrames: 3 });
-        if (res) triggerMoodReaction(res);
+        const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
+        if (res) triggerMoodReaction(res, false);
       } finally {
         setIsEmotionScanning(false);
       }
@@ -500,8 +529,8 @@ export const App: React.FC = () => {
       if (!cfg.aiEmotionScanEnabled || isDndActive(cfg)) return;
       setIsEmotionScanning(true);
       try {
-        const res = await burstScanEmotion({ maxWaitMs: 3000, sampleFrames: 3 });
-        if (res) triggerMoodReaction(res);
+        const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
+        if (res) triggerMoodReaction(res, false);
       } finally {
         setIsEmotionScanning(false);
       }
@@ -975,26 +1004,26 @@ export const App: React.FC = () => {
                     <Music size={13} className={isBgmPlaying ? 'text-amber-300 animate-bounce' : 'text-slate-400'} />
                     <span>{isBgmPlaying ? 'Nhạc nền: Bật' : 'Nhạc nền: Tắt'}</span>
                   </button>
-                  {addressingConfig.aiEmotionScanEnabled && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (isEmotionScanning) return;
-                        setIsEmotionScanning(true);
-                        try {
-                          const res = await burstScanEmotion({ maxWaitMs: 3000, sampleFrames: 3 });
-                          if (res) triggerMoodReaction(res);
-                        } finally {
-                          setIsEmotionScanning(false);
-                        }
-                      }}
-                      title={`Camera Cảm Xúc AI: ${currentMood ? `${currentMood.labelVi} (${currentMood.confidence}%)` : 'Đang theo dõi định kỳ'} — Bấm để quét ngay!`}
-                      className="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-bold border-2 border-slate-950 bg-[#231e36] hover:bg-[#332b4f] text-teal-300 shadow-[0_2px_0_#000] active:translate-y-[2px] active:shadow-none transition cursor-pointer"
-                    >
-                      <Camera size={13} className={isEmotionScanning ? 'animate-spin text-teal-400' : 'text-teal-300'} />
-                      <span>{currentMood ? `${currentMood.emoji} ${currentMood.labelVi}` : (isEmotionScanning ? 'Đang quét...' : 'Cảm xúc AI')}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleManualEmotionScan()}
+                    title={`Camera Cảm Xúc AI: ${currentMood ? `${currentMood.emoji} ${currentMood.labelVi} (${currentMood.confidence}%)` : 'Chưa có biểu tượng cảm xúc'} — Bấm để quét ngay!`}
+                    className={`flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-black border-2 border-slate-950 shadow-[0_2px_0_#000] active:translate-y-[2px] active:shadow-none transition cursor-pointer ${
+                      currentMood
+                        ? 'bg-teal-400 hover:bg-teal-300 text-slate-950'
+                        : 'bg-[#231e36] hover:bg-[#332b4f] text-teal-300'
+                    }`}
+                  >
+                    <Camera size={13} className={isEmotionScanning ? 'animate-spin' : ''} />
+                    <span className="text-base leading-none">{currentMood ? currentMood.emoji : '🎭'}</span>
+                    <span>
+                      {isEmotionScanning
+                        ? 'Đang quét...'
+                        : currentMood
+                        ? `${currentMood.labelVi} (${currentMood.confidence}%)`
+                        : 'Quét cảm xúc'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleOpenDesktopPetPiP}
@@ -1040,13 +1069,13 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          {/* User Profile Pill */}
+          {/* User Profile Pill (Opens Standalone Profile Page Tab) */}
           {user ? (
             <div className="flex items-center gap-2 pl-2 sm:pl-3 border-l-2 border-slate-800">
               <button
                 type="button"
-                onClick={() => setIsProfileOpen(true)}
-                title="Hồ sơ tài khoản & Cài đặt"
+                onClick={() => setActiveTab('PROFILE')}
+                title="Mở Trang Cá Nhân & Hồ sơ tài khoản"
                 className="flex items-center gap-2 hover:opacity-90 transition group cursor-pointer text-left"
               >
                 <div className="w-8 h-8 rounded-md bg-amber-400 border-2 border-slate-950 flex items-center justify-center text-xs font-black text-slate-950 shadow-[1px_1px_0px_#000] shrink-0 group-hover:scale-105 transition-transform">
@@ -1280,11 +1309,17 @@ export const App: React.FC = () => {
                 {user.role === 'USER' && (
                   <button
                     type="button"
-                    onClick={() => setIsProfileOpen(true)}
-                    className="w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between pixel-tab-inactive group"
+                    onClick={() => setActiveTab('PROFILE')}
+                    className={`w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between group ${
+                      activeTab === 'PROFILE' ? 'pixel-tab-active' : 'pixel-tab-inactive'
+                    }`}
                   >
-                    <span className="group-hover:translate-x-1 transition-transform">Hồ Sơ Cá Nhân</span>
-                    <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
+                    <span className="group-hover:translate-x-1 transition-transform">Trang Cá Nhân</span>
+                    {activeTab === 'PROFILE' ? (
+                      <span className="w-2 h-2 rounded-full bg-slate-950" />
+                    ) : (
+                      <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
+                    )}
                   </button>
                 )}
                 <button
@@ -1322,11 +1357,17 @@ export const App: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsProfileOpen(true)}
-                      className="w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between pixel-tab-inactive group"
+                      onClick={() => setActiveTab('PROFILE')}
+                      className={`w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between group ${
+                        activeTab === 'PROFILE' ? 'pixel-tab-active' : 'pixel-tab-inactive'
+                      }`}
                     >
-                      <span className="group-hover:translate-x-1 transition-transform">Hồ Sơ Quản Trị Viên</span>
-                      <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
+                      <span className="group-hover:translate-x-1 transition-transform">Trang Cá Nhân Admin</span>
+                      {activeTab === 'PROFILE' ? (
+                        <span className="w-2 h-2 rounded-full bg-slate-950" />
+                      ) : (
+                        <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
+                      )}
                     </button>
                   </>
                 )}
@@ -1506,7 +1547,46 @@ export const App: React.FC = () => {
                               <div className="flex items-center gap-1 text-[11px] text-emerald-400 font-mono font-black pl-2 border-l border-slate-700">
                                 <span>{pet.happiness}%</span>
                               </div>
+
+                              {/* Owner Mood Badge with Emoji */}
+                              <button
+                                type="button"
+                                onClick={() => void handleManualEmotionScan()}
+                                title={currentMood ? `Cảm xúc của bạn: ${currentMood.emoji} ${currentMood.labelVi} (${currentMood.confidence}%) — Bấm để quét lại` : 'Bấm để nhận diện cảm xúc khuôn mặt qua webcam'}
+                                className="flex items-center gap-1 text-[11px] font-bold pl-2 border-l border-slate-700 hover:text-teal-300 transition cursor-pointer"
+                              >
+                                <span className="text-sm leading-none">{currentMood ? currentMood.emoji : '🎭'}</span>
+                                <span className={currentMood ? 'text-teal-300 font-bold' : 'text-slate-400 font-medium'}>
+                                  {isEmotionScanning ? 'Đang quét...' : (currentMood ? currentMood.labelVi : 'Quét cảm xúc')}
+                                </span>
+                              </button>
                             </div>
+
+                            {/* TOP-RIGHT PROMINENT DETECTED EMOTION ICON BADGE */}
+                            <button
+                              type="button"
+                              onClick={() => void handleManualEmotionScan()}
+                              title="Nhấp để quét cảm xúc khuôn mặt qua AI RAF-DB ONNX"
+                              className="absolute top-4 right-4 z-20 flex items-center gap-2.5 bg-[#fffcf7]/95 hover:bg-white border-2 border-slate-950 px-3.5 py-2 rounded-xl shadow-[3px_3px_0px_#000] transition cursor-pointer"
+                            >
+                              <div className="w-8 h-8 rounded-lg bg-teal-100 border border-slate-900 flex items-center justify-center text-xl shrink-0">
+                                {isEmotionScanning ? '⏳' : currentMood ? currentMood.emoji : '🎭'}
+                              </div>
+                              <div className="text-left">
+                                <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 leading-none">
+                                  Cảm xúc AI hiện tại
+                                </div>
+                                <div className="text-xs font-black text-slate-950 mt-0.5 flex items-center gap-1">
+                                  <span>
+                                    {isEmotionScanning
+                                      ? 'Đang phân tích...'
+                                      : currentMood
+                                      ? `${currentMood.labelVi} (${currentMood.confidence}%)`
+                                      : 'Bấm để quét ngay'}
+                                  </span>
+                                </div>
+                              </div>
+                            </button>
 
                             {/* Pet & Speech Bubble inside the Room */}
                             <div className="relative z-10 flex flex-col items-center justify-center">
@@ -1599,6 +1679,31 @@ export const App: React.FC = () => {
                                   <div className="text-xl font-black text-slate-950 font-mono tracking-tight">
                                     {pet.exp} <span className="text-sm font-bold text-slate-400">/ {nextLevelExp} EXP</span>
                                   </div>
+
+                                  {/* Daily EXP Care Limit Indicator (3 / 3 per day) */}
+                                  {(() => {
+                                    const left = Math.min(3, Math.max(0, pet.dailyInteractionsLeft ?? 3));
+                                    return (
+                                      <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300/80 text-[11px]">
+                                        <span className="font-bold text-slate-800">
+                                          Giới hạn EXP chăm sóc ngày:
+                                        </span>
+                                        <span className="flex items-center gap-1.5 font-mono font-black text-amber-900">
+                                          <span className="flex items-center gap-0.5">
+                                            {[1, 2, 3].map(idx => (
+                                              <span
+                                                key={idx}
+                                                className={`w-2 h-2 rounded-full border border-slate-900 ${
+                                                  idx <= left ? 'bg-emerald-500' : 'bg-slate-300'
+                                                }`}
+                                              />
+                                            ))}
+                                          </span>
+                                          <span>{left}/3 lượt</span>
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
 
                                   <p className="text-xs text-slate-600 font-medium leading-relaxed">
                                     {isReadyToLevelUp
@@ -2249,18 +2354,71 @@ export const App: React.FC = () => {
                 if (actionType === 'POMODORO') setActiveTab('FOCUS');
                 else if (actionType === 'CHAT') setActiveTab('AI_CHAT');
                 else if (actionType === 'MUSIC') setActiveTab('MUSIC');
+                else if (actionType === 'GARDEN') setActiveTab('GARDEN');
                 else if (actionType === 'FEED') {
                   setActiveTab('PET');
                   void handleFeed();
                 } else if (actionType === 'DRINK') {
                   setActiveTab('PET');
-                  handlePetStateChange('DRINKING');
-                  setSpeechBubble('Cùng nghỉ uống nước một chút nhé! 💧');
-                  void api.recordQuestAction('DRINK', 1).catch(console.warn);
+                  handleDrink();
                 } else if (actionType === 'STROKE') {
                   setActiveTab('PET');
                   void handleStroke();
                 }
+              }}
+            />
+          </div>
+        )}
+
+        {/* TAB: STANDALONE PERSONAL PROFILE PAGE (Giống Trang Khu Vườn & Trang Chat với Pet) */}
+        {user && activeTab === 'PROFILE' && (
+          <div className="max-w-6xl mx-auto space-y-5 animate-in fade-in">
+            {/* Top Page Header Banner matching SharedGarden & AICompanionChat */}
+            <div className="bg-[#fffcf7] border-2 border-slate-900 rounded-2xl shadow-[3px_3px_0px_#0f172a] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 font-black text-[10px] uppercase tracking-wider mb-1">
+                  <span>👤 TRANG CÁ NHÂN & HỒ SƠ ĐỒNG HÀNH</span>
+                </div>
+                <h2 className="text-xl sm:text-2xl font-black text-[#2d364c] tracking-tight">
+                  Hồ Sơ Cá Nhân, Bảo Mật & Thú Cưng Đồng Hành
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5 font-medium">
+                  Quản lý thông tin tài khoản, bộ sưu tập 16 Avatar Pixel Art, mật khẩu bảo mật và chỉ số gắn kết cùng {pet?.name || 'Bé Cưng'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {user.role === 'USER' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('PET')}
+                    className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs border-2 border-slate-900 shadow-[0_2px_0_#0f172a] transition cursor-pointer"
+                  >
+                    🐾 Về Phòng Thú Cưng
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('SETTINGS')}
+                  className="px-3.5 py-2 rounded-xl bg-[#2d364c] hover:bg-[#424f6d] text-amber-300 font-black text-xs border-2 border-slate-900 shadow-[0_2px_0_#0f172a] transition cursor-pointer"
+                >
+                  ⚙️ Cài Đặt Xưng Hô & Giọng Nói
+                </button>
+              </div>
+            </div>
+
+            <ProfileModal
+              isModal={false}
+              isOpen={true}
+              currentUser={user}
+              userPet={pet}
+              onUserUpdated={(updatedUser) => {
+                setUser(updatedUser);
+                if (updatedUser.userPet) {
+                  setPet(updatedUser.userPet);
+                }
+              }}
+              onNavigateTab={(tab) => {
+                setActiveTab(tab as any);
               }}
             />
           </div>

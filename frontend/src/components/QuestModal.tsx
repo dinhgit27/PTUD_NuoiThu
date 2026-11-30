@@ -25,6 +25,7 @@ import {
   Lightbulb
 } from 'lucide-react';
 import { api } from '../services/api';
+import { getSocket } from '../services/socket';
 import { Quest, UserPet } from '../types';
 
 interface QuestModalProps {
@@ -129,6 +130,33 @@ export const QuestModal: React.FC<QuestModalProps> = ({
     }
   }, [isOpen, isEmbeddedTab]);
 
+  useEffect(() => {
+    const socket = getSocket();
+    const handleQuestUpdate = (payload?: { questId?: string; progress?: number; isCompleted?: boolean }) => {
+      if (payload?.questId && typeof payload.progress === 'number') {
+        setQuests(prev =>
+          prev.map(q =>
+            q.id === payload.questId
+              ? {
+                  ...q,
+                  progress: Math.max(q.progress || 0, payload.progress!),
+                  isCompleted: Boolean(payload.isCompleted || q.isCompleted)
+                }
+              : q
+          )
+        );
+      }
+      void loadQuests();
+    };
+
+    socket.on('quest_updated', handleQuestUpdate);
+    socket.on('quest_completed', handleQuestUpdate);
+    return () => {
+      socket.off('quest_updated', handleQuestUpdate);
+      socket.off('quest_completed', handleQuestUpdate);
+    };
+  }, []);
+
   const loadQuests = async () => {
     setLoading(true);
     setError(null);
@@ -191,9 +219,28 @@ export const QuestModal: React.FC<QuestModalProps> = ({
   const dailyQuests = quests.filter(q => q.category === 'DAILY');
   const weeklyQuests = quests.filter(q => q.category === 'WEEKLY');
   const completedQuests = quests.filter(q => q.isCompleted);
-  const dailyCompleted = dailyQuests.filter(q => q.isCompleted).length;
-  const totalDaily = Math.max(12, dailyQuests.length); // Display 12 milestones as in Image 3
-  const dailyProgressPercent = Math.round((dailyCompleted / 12) * 100);
+  const totalQuestCount = Math.max(1, quests.length);
+  const completedCount = completedQuests.length;
+  // Also compute granular sub-task progress across all quests so even partial progress moves the bar immediately!
+  const totalTargetUnits = quests.reduce((sum, q) => sum + Math.max(1, q.targetCount || 1), 0);
+  const currentEarnedUnits = quests.reduce(
+    (sum, q) => sum + Math.min(Math.max(1, q.targetCount || 1), q.isCompleted ? (q.targetCount || 1) : (q.progress || 0)),
+    0
+  );
+  const overallProgressPercent = Math.min(
+    100,
+    Math.round(
+      totalTargetUnits > 0
+        ? (currentEarnedUnits / totalTargetUnits) * 100
+        : (completedCount / totalQuestCount) * 100
+    )
+  );
+  const milestoneThresholds = [
+    { count: Math.max(1, Math.round(totalQuestCount * 0.25)), label: `${Math.max(1, Math.round(totalQuestCount * 0.25))} Mốc`, reward: '+20 EXP', icon: '🎁' },
+    { count: Math.max(2, Math.round(totalQuestCount * 0.5)), label: `${Math.max(2, Math.round(totalQuestCount * 0.5))} Mốc`, reward: '+50 EXP', icon: '🎁' },
+    { count: Math.max(3, Math.round(totalQuestCount * 0.75)), label: `${Math.max(3, Math.round(totalQuestCount * 0.75))} Mốc`, reward: 'Item Hiếm', icon: '💎' },
+    { count: totalQuestCount, label: `${totalQuestCount} Mốc`, reward: 'Huy Hiệu Vàng', icon: '🏆' }
+  ];
 
   const filteredQuests = quests.filter(q => {
     if (activeFilter === 'DAILY') return q.category === 'DAILY';
@@ -225,63 +272,57 @@ export const QuestModal: React.FC<QuestModalProps> = ({
         </div>
       )}
 
-      {/* Daily Quest Milestone Progress Banner (Matching Image 3) */}
-      <div className="rounded-2xl border-2 border-slate-900 bg-[#fffcf7] shadow-[3px_3px_0px_#0f172a] p-4 sm:p-5 shadow-xs">
+      {/* Daily Quest Milestone Progress Banner (Dynamic Live Progress) */}
+      <div className="rounded-2xl border-2 border-slate-900 bg-[#fffcf7] shadow-[3px_3px_0px_#0f172a] p-4 sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
             <Clock size={16} className="text-amber-500" />
             <span className="font-extrabold text-xs text-[#2d364c] uppercase tracking-wider">
-              TIẾN ĐỘ HÀNG NGÀY: 4 / 12 NHIỆM VỤ (33%)
+              TIẾN ĐỘ NHIỆM VỤ: {completedCount} / {totalQuestCount} HOÀN THÀNH ({overallProgressPercent}% • {currentEarnedUnits}/{totalTargetUnits} LƯỢT)
             </span>
           </div>
           <div className="text-xs text-slate-500 font-semibold">
-            Tự động làm mới lúc 00:00 mỗi ngày
+            Đồng bộ thời gian thực • Làm mới lúc 00:00 mỗi ngày
           </div>
         </div>
 
         {/* 4 Milestones Progress Track */}
         <div className="relative pt-2 pb-1">
           {/* Progress Bar background */}
-          <div className="h-2.5 w-full bg-slate-200 rounded-full overflow-hidden">
+          <div className="h-3 w-full bg-slate-200 rounded-full overflow-hidden border border-slate-900/20">
             <div
               className="h-full bg-gradient-to-r from-amber-400 via-amber-500 to-emerald-500 rounded-full transition-all duration-500"
-              style={{ width: '33%' }}
+              style={{ width: `${Math.max(4, overallProgressPercent)}%` }}
             />
           </div>
 
           {/* 4 Milestone checkpoints */}
           <div className="grid grid-cols-4 gap-2 mt-3 pt-1 text-center">
-            <div className="flex flex-col items-center">
-              <span className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center text-[10px] font-bold shadow-xs">
-                ✓
-              </span>
-              <span className="text-[11px] font-bold text-slate-800 mt-1">3 Mốc</span>
-              <span className="text-[10px] text-emerald-600 font-medium">+20 Coin</span>
-            </div>
-
-            <div className="flex flex-col items-center">
-              <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center text-[10px] font-bold shadow-xs">
-                🎁
-              </span>
-              <span className="text-[11px] font-bold text-slate-800 mt-1">6 Mốc</span>
-              <span className="text-[10px] text-amber-700 font-medium">+50 Coin</span>
-            </div>
-
-            <div className="flex flex-col items-center">
-              <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center text-[10px] font-bold">
-                💎
-              </span>
-              <span className="text-[11px] font-semibold text-slate-600 mt-1">9 Mốc</span>
-              <span className="text-[10px] text-slate-400">Item Hiếm</span>
-            </div>
-
-            <div className="flex flex-col items-center">
-              <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center text-[10px] font-bold">
-                🏆
-              </span>
-              <span className="text-[11px] font-semibold text-slate-600 mt-1">12 Mốc</span>
-              <span className="text-[10px] text-slate-400">Huy Hiệu Vàng</span>
-            </div>
+            {milestoneThresholds.map((m, idx) => {
+              const reached = completedCount >= m.count;
+              const isNext = !reached && (idx === 0 || completedCount >= milestoneThresholds[idx - 1].count);
+              return (
+                <div key={idx} className="flex flex-col items-center">
+                  <span
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black border border-slate-900/30 shadow-xs transition-all ${
+                      reached
+                        ? 'bg-emerald-500 text-white scale-105'
+                        : isNext
+                        ? 'bg-amber-400 text-slate-950 animate-pulse'
+                        : 'bg-slate-200 text-slate-500'
+                    }`}
+                  >
+                    {reached ? '✓' : m.icon}
+                  </span>
+                  <span className={`text-[11px] mt-1 ${reached || isNext ? 'font-extrabold text-slate-900' : 'font-semibold text-slate-600'}`}>
+                    {m.label}
+                  </span>
+                  <span className={`text-[10px] font-bold ${reached ? 'text-emerald-600' : isNext ? 'text-amber-700' : 'text-slate-400'}`}>
+                    {m.reward}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

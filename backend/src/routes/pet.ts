@@ -38,7 +38,7 @@ function getExpForNextLevel(level: number) {
   return level * 200;
 }
 
-export const DAILY_INTERACTIONS_LIMIT = 20;
+export const DAILY_INTERACTIONS_LIMIT = 3;
 
 async function checkAndResetDailyInteractions(pet: any) {
   const now = new Date();
@@ -51,7 +51,18 @@ async function checkAndResetDailyInteractions(pet: any) {
         data: { dailyInteractionsLeft: DAILY_INTERACTIONS_LIMIT }
       });
       pet.dailyInteractionsLeft = DAILY_INTERACTIONS_LIMIT;
+      return;
     }
+  }
+  if (pet.dailyInteractionsLeft == null || pet.dailyInteractionsLeft > DAILY_INTERACTIONS_LIMIT) {
+    const clamped = pet.dailyInteractionsLeft == null
+      ? DAILY_INTERACTIONS_LIMIT
+      : Math.min(DAILY_INTERACTIONS_LIMIT, Math.max(0, pet.dailyInteractionsLeft));
+    await prisma.userPet.update({
+      where: { id: pet.id },
+      data: { dailyInteractionsLeft: clamped }
+    });
+    pet.dailyInteractionsLeft = clamped;
   }
 }
 
@@ -423,7 +434,7 @@ router.post('/feed', async (req: AuthRequest, res: Response) => {
     if (!pet) return res.status(404).json({ error: 'Không tìm thấy thú cưng.' });
 
     await checkAndResetDailyInteractions(pet);
-    const interactionsLeft = pet.dailyInteractionsLeft ?? DAILY_INTERACTIONS_LIMIT;
+    const interactionsLeft = Math.min(DAILY_INTERACTIONS_LIMIT, pet.dailyInteractionsLeft ?? DAILY_INTERACTIONS_LIMIT);
     const canGainExp = interactionsLeft > 0;
 
     const expBoostPercent = calculateExpBoostPercent(pet.userItems);
@@ -453,39 +464,46 @@ router.post('/feed', async (req: AuthRequest, res: Response) => {
       }
     });
 
-    // Log EXP Record
-    await prisma.eXPRecord.create({
-      data: {
-        userId,
-        petId: pet.id,
-        deptId: pet.user.deptId,
-        amount: expGain,
-        source: 'FEED',
-        description: 'Cho thú cưng ăn bữa ngon'
-      }
-    });
-
-    // Also contribute to Department Garden EXP (US-U17)
-    if (pet.user.deptId) {
-      await prisma.department.update({
-        where: { id: pet.user.deptId },
-        data: { gardenExp: { increment: expGain } }
+    if (expGain > 0) {
+      await prisma.eXPRecord.create({
+        data: {
+          userId,
+          petId: pet.id,
+          deptId: pet.user.deptId,
+          amount: expGain,
+          source: 'FEED',
+          description: 'Cho thú cưng ăn bữa ngon'
+        }
       });
+
+      if (pet.user.deptId) {
+        await prisma.department.update({
+          where: { id: pet.user.deptId },
+          data: { gardenExp: { increment: expGain } }
+        });
+      }
     }
 
     // Track quest progress
-    void QuestService.recordActionProgress(userId, 'FEED', 1);
+    await QuestService.recordActionProgress(userId, 'FEED', 1);
 
     res.json({
-      message: 'Cho ăn thành công!',
+      message: canGainExp
+        ? `Cho ăn thành công! (+${expGain} EXP vào Bể chứa • Còn ${nextInteractions}/${DAILY_INTERACTIONS_LIMIT} lượt EXP hôm nay)`
+        : `Bé cưng đã ăn no nê! (Đã đạt giới hạn ${DAILY_INTERACTIONS_LIMIT}/${DAILY_INTERACTIONS_LIMIT} lượt nhận EXP chăm sóc hôm nay)`,
       pet: {
         ...formatUserPet(updated),
+        dailyInteractionsLeft: nextInteractions,
+        dailyInteractionsLimit: DAILY_INTERACTIONS_LIMIT,
         nextLevelExp,
         expProgress: Math.min(100, Math.round((newExp / nextLevelExp) * 100))
       },
       didLevelUp: false,
       expGained: expGain,
-      expBoostPercent
+      expBoostPercent,
+      dailyInteractionsLeft: nextInteractions,
+      dailyInteractionsLimit: DAILY_INTERACTIONS_LIMIT,
+      dailyLimitReached: !canGainExp
     });
   } catch (error: any) {
     res.status(500).json({ error: 'Lỗi cho thú cưng ăn.', details: error.message });
@@ -509,7 +527,7 @@ router.post('/pet', async (req: AuthRequest, res: Response) => {
     if (!pet) return res.status(404).json({ error: 'Không tìm thấy thú cưng.' });
 
     await checkAndResetDailyInteractions(pet);
-    const interactionsLeft = pet.dailyInteractionsLeft ?? DAILY_INTERACTIONS_LIMIT;
+    const interactionsLeft = Math.min(DAILY_INTERACTIONS_LIMIT, pet.dailyInteractionsLeft ?? DAILY_INTERACTIONS_LIMIT);
     const canGainExp = interactionsLeft > 0;
 
     const expBoostPercent = calculateExpBoostPercent(pet.userItems);
@@ -534,37 +552,46 @@ router.post('/pet', async (req: AuthRequest, res: Response) => {
       }
     });
 
-    await prisma.eXPRecord.create({
-      data: {
-        userId,
-        petId: pet.id,
-        deptId: pet.user.deptId,
-        amount: expGain,
-        source: 'PET',
-        description: 'Vuốt ve âu yếm thú cưng'
-      }
-    });
-
-    if (pet.user.deptId) {
-      await prisma.department.update({
-        where: { id: pet.user.deptId },
-        data: { gardenExp: { increment: expGain } }
+    if (expGain > 0) {
+      await prisma.eXPRecord.create({
+        data: {
+          userId,
+          petId: pet.id,
+          deptId: pet.user.deptId,
+          amount: expGain,
+          source: 'PET',
+          description: 'Vuốt ve âu yếm thú cưng'
+        }
       });
+
+      if (pet.user.deptId) {
+        await prisma.department.update({
+          where: { id: pet.user.deptId },
+          data: { gardenExp: { increment: expGain } }
+        });
+      }
     }
 
     // Track quest progress
-    void QuestService.recordActionProgress(userId, 'STROKE', 1);
+    await QuestService.recordActionProgress(userId, 'STROKE', 1);
 
     res.json({
-      message: 'Bé cưng đang rất vui vẻ!',
+      message: canGainExp
+        ? `Bé cưng đang rất vui vẻ! (+${expGain} EXP vào Bể chứa • Còn ${nextInteractions}/${DAILY_INTERACTIONS_LIMIT} lượt EXP hôm nay)`
+        : `Bé cưng rất thích được vuốt ve! (Đã đạt giới hạn ${DAILY_INTERACTIONS_LIMIT}/${DAILY_INTERACTIONS_LIMIT} lượt nhận EXP chăm sóc hôm nay)`,
       pet: {
         ...formatUserPet(updated),
+        dailyInteractionsLeft: nextInteractions,
+        dailyInteractionsLimit: DAILY_INTERACTIONS_LIMIT,
         nextLevelExp,
         expProgress: Math.min(100, Math.round((newExp / nextLevelExp) * 100))
       },
       didLevelUp: false,
       expGained: expGain,
-      expBoostPercent
+      expBoostPercent,
+      dailyInteractionsLeft: nextInteractions,
+      dailyInteractionsLimit: DAILY_INTERACTIONS_LIMIT,
+      dailyLimitReached: !canGainExp
     });
   } catch (error: any) {
     res.status(500).json({ error: 'Lỗi vuốt ve thú cưng.', details: error.message });
@@ -642,17 +669,16 @@ router.post('/drink', requireAuth, async (req: AuthRequest, res: Response) => {
 
     if (!pet) return res.status(404).json({ error: 'Không tìm thấy thú cưng.' });
 
+    await checkAndResetDailyInteractions(pet);
+    const interactionsLeft = Math.min(DAILY_INTERACTIONS_LIMIT, pet.dailyInteractionsLeft ?? DAILY_INTERACTIONS_LIMIT);
+    const canGainExp = interactionsLeft > 0;
+
     const expBoostPercent = calculateExpBoostPercent(pet.userItems);
-    const expGain = Math.round(20 * (100 + expBoostPercent) / 100);
+    const baseExp = canGainExp ? 20 : 0;
+    const expGain = Math.round(baseExp * (100 + expBoostPercent) / 100);
     const newExp = pet.exp + expGain;
     const nextLevelExp = getExpForNextLevel(pet.level);
-    let newLevel = pet.level;
-    let didLevelUp = false;
-
-    if (newExp >= nextLevelExp) {
-      newLevel += 1;
-      didLevelUp = true;
-    }
+    const nextInteractions = Math.max(0, interactionsLeft - 1);
 
     const newHealth = Math.min(100, pet.health + 20);
     const newHappiness = Math.min(100, pet.happiness + 15);
@@ -662,8 +688,8 @@ router.post('/drink', requireAuth, async (req: AuthRequest, res: Response) => {
       data: {
         health: newHealth,
         happiness: newHappiness,
-        exp: didLevelUp ? newExp - nextLevelExp : newExp,
-        level: newLevel,
+        exp: newExp,
+        dailyInteractionsLeft: nextInteractions,
         lastInteractionAt: new Date(),
         currentState: 'DRINKING'
       },
@@ -673,38 +699,46 @@ router.post('/drink', requireAuth, async (req: AuthRequest, res: Response) => {
       }
     });
 
-    await prisma.eXPRecord.create({
-      data: {
-        userId,
-        petId: pet.id,
-        deptId: pet.user.deptId,
-        amount: expGain,
-        source: 'DRINK',
-        description: 'Cùng uống nước bổ sung năng lượng'
-      }
-    });
-
-    if (pet.user.deptId) {
-      await prisma.department.update({
-        where: { id: pet.user.deptId },
-        data: { gardenExp: { increment: expGain } }
+    if (expGain > 0) {
+      await prisma.eXPRecord.create({
+        data: {
+          userId,
+          petId: pet.id,
+          deptId: pet.user.deptId,
+          amount: expGain,
+          source: 'DRINK',
+          description: 'Cùng uống nước bổ sung năng lượng'
+        }
       });
+
+      if (pet.user.deptId) {
+        await prisma.department.update({
+          where: { id: pet.user.deptId },
+          data: { gardenExp: { increment: expGain } }
+        });
+      }
     }
 
     // Track quest progress
-    void QuestService.recordActionProgress(userId, 'DRINK', 1);
+    await QuestService.recordActionProgress(userId, 'DRINK', 1);
 
-    const currentNextExp = getExpForNextLevel(updated.level);
     res.json({
-      message: 'Đã cùng bé cưng uống nước thanh lọc cơ thể! Sức khỏe phục hồi +20.',
+      message: canGainExp
+        ? `Đã cùng bé cưng uống nước! Sức khỏe +20 (+${expGain} EXP vào Bể chứa • Còn ${nextInteractions}/${DAILY_INTERACTIONS_LIMIT} lượt EXP hôm nay)`
+        : `Đã cùng bé cưng uống nước thanh lọc cơ thể! Sức khỏe +20 (Đã đạt giới hạn ${DAILY_INTERACTIONS_LIMIT}/${DAILY_INTERACTIONS_LIMIT} lượt nhận EXP hôm nay)`,
       pet: {
         ...formatUserPet(updated),
-        nextLevelExp: currentNextExp,
-        expProgress: Math.min(100, Math.round((updated.exp / currentNextExp) * 100))
+        dailyInteractionsLeft: nextInteractions,
+        dailyInteractionsLimit: DAILY_INTERACTIONS_LIMIT,
+        nextLevelExp,
+        expProgress: Math.min(100, Math.round((updated.exp / nextLevelExp) * 100))
       },
-      didLevelUp,
+      didLevelUp: false,
       expGained: expGain,
-      expBoostPercent
+      expBoostPercent,
+      dailyInteractionsLeft: nextInteractions,
+      dailyInteractionsLimit: DAILY_INTERACTIONS_LIMIT,
+      dailyLimitReached: !canGainExp
     });
   } catch (error: any) {
     res.status(500).json({ error: 'Lỗi ghi nhận uống nước.', details: error.message });
@@ -763,7 +797,7 @@ router.post('/state', async (req: AuthRequest, res: Response) => {
     });
 
     if (resolvedState === 'DRINKING') {
-      void QuestService.recordActionProgress(userId, 'DRINK', 1);
+      await QuestService.recordActionProgress(userId, 'DRINK', 1);
     }
 
     res.json({ message: 'Cập nhật trạng thái thành công!', currentState: updated.currentState });
@@ -918,7 +952,7 @@ router.post('/session/finish', async (req: AuthRequest, res: Response) => {
       }
 
       // Track quest progress
-      void QuestService.recordActionProgress(userId, 'POMODORO', 1);
+      await QuestService.recordActionProgress(userId, 'POMODORO', 1);
     }
 
     // Persist Daily Goal progress
@@ -1095,7 +1129,7 @@ router.post('/chat', async (req: AuthRequest, res: Response) => {
     }
 
     // Track quest progress
-    void QuestService.recordActionProgress(userId, 'CHAT', 1);
+    await QuestService.recordActionProgress(userId, 'CHAT', 1);
 
     res.json(aiResult);
   } catch (error: any) {

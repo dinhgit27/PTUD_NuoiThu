@@ -156,6 +156,13 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
   const [isLikingRoom, setIsLikingRoom] = useState<boolean>(false);
   const [likeBannerMsg, setLikeBannerMsg] = useState<string | null>(null);
 
+  // Shared Interactive Spirit Tree States (Cây Thần Khu Vườn Chung)
+  const [treeEffect, setTreeEffect] = useState<'NONE' | 'WATERING' | 'HEARTS' | 'HARVEST'>('NONE');
+  const [treeActionBusy, setTreeActionBusy] = useState<boolean>(false);
+  const [showTreePanel, setShowTreePanel] = useState<boolean>(false);
+  const [harvestedApples, setHarvestedApples] = useState<number[]>([]);
+  const [liveLogs, setLiveLogs] = useState<Array<{ id: string; icon: string; text: string; time: string }>>([]);
+
   const chatContainerRef = useRef<HTMLDivElement>(null);
 
   const fetchPublicRooms = async (topic?: RoomTopicId | 'ALL') => {
@@ -265,16 +272,57 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
       }
     };
 
+    const handleTreeInteraction = (data: {
+      type: 'WATER' | 'HEART' | 'GIFT';
+      userId: string;
+      userName?: string;
+      gardenExp: number;
+      gardenLevel: number;
+      didLevelUp?: boolean;
+    }) => {
+      setGardenData(prev => {
+        if (!prev) return prev;
+        const expNeeded = data.gardenLevel * 1000;
+        return {
+          ...prev,
+          gardenExp: data.gardenExp,
+          gardenLevel: data.gardenLevel,
+          expNeededForNextLevel: expNeeded,
+          expProgress: Math.min(100, Math.round((data.gardenExp / expNeeded) * 100))
+        };
+      });
+      setTreeEffect(data.type === 'WATER' ? 'WATERING' : 'HEARTS');
+      setTimeout(() => setTreeEffect('NONE'), 2600);
+      const actor = data.userName || 'Một thành viên';
+      const actionDesc =
+        data.type === 'WATER'
+          ? `${actor} vừa tưới nước chăm sóc Cây Thần (+25 EXP Khu Vườn)!`
+          : data.type === 'HEART'
+          ? `${actor} vừa thả tim chúc phúc Cây Thần (+15 EXP Khu Vườn • 100% Vui Vẻ)!`
+          : `${actor} vừa tặng quà đồng nghiệp dưới tán Cây Thần (+20 EXP)!`;
+      setLiveLogs(prev => [
+        {
+          id: `tree-${Date.now()}-${Math.random()}`,
+          icon: data.type === 'WATER' ? '💧' : data.type === 'HEART' ? '💖' : '🎁',
+          text: actionDesc,
+          time: 'Vừa xong'
+        },
+        ...prev.slice(0, 7)
+      ]);
+    };
+
     socket.on('pet_updated', handlePetUpdated);
     socket.on('room_chat_message', handleRoomMessage);
     socket.on('garden_leveled_up', handleGardenLevelUp);
     socket.on('room_liked', handleRoomLiked);
+    socket.on('garden_tree_interaction', handleTreeInteraction);
 
     return () => {
       socket.off('pet_updated', handlePetUpdated);
       socket.off('room_chat_message', handleRoomMessage);
       socket.off('garden_leveled_up', handleGardenLevelUp);
       socket.off('room_liked', handleRoomLiked);
+      socket.off('garden_tree_interaction', handleTreeInteraction);
     };
   }, [currentUser?.department?.id]);
 
@@ -393,12 +441,65 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
     }
   };
 
-  const handleWaterGarden = () => {
-    alert('💧 Bạn đã tưới nước cho cây vườn! Toàn bộ hoa màu nở rộ và nhận thêm +15 EXP Khu Vườn.');
+  const handleWaterGarden = async () => {
+    if (treeActionBusy) return;
+    setTreeActionBusy(true);
+    setTreeEffect('WATERING');
+    setTimeout(() => setTreeEffect('NONE'), 2600);
+    try {
+      const res = await api.waterGarden();
+      setLikeBannerMsg(
+        res.data?.message ||
+          '💧 Bạn đã tưới nước cho Cây Thần khu vườn! Nhận thêm +25 EXP Khu Vườn và +15 EXP Bể chứa Bé cưng.'
+      );
+      setTimeout(() => setLikeBannerMsg(null), 5000);
+      void fetchGarden();
+      if (onRefreshPet) onRefreshPet();
+    } catch (err: any) {
+      setLikeBannerMsg(err?.response?.data?.error || '💧 Đã tưới nước làm mát Cây Thần khu vườn!');
+      setTimeout(() => setLikeBannerMsg(null), 4000);
+    } finally {
+      setTreeActionBusy(false);
+    }
   };
 
-  const handleSendHearts = () => {
-    alert('💖 Bạn đã thả tim lan tỏa năng lượng tích cực cho tất cả thú cưng trong phòng!');
+  const handleSendHearts = async () => {
+    if (treeActionBusy) return;
+    setTreeActionBusy(true);
+    setTreeEffect('HEARTS');
+    setTimeout(() => setTreeEffect('NONE'), 2600);
+    try {
+      const res = await api.sendGardenHearts();
+      setLikeBannerMsg(
+        res.data?.message ||
+          '💖 Bạn đã thả tim chúc phúc Cây Thần! Tất cả thú cưng trong phòng hồi phục 100% Hạnh phúc (+15 EXP Khu vườn).'
+      );
+      setTimeout(() => setLikeBannerMsg(null), 5000);
+      void fetchGarden();
+      if (onRefreshPet) onRefreshPet();
+    } catch (err: any) {
+      setLikeBannerMsg(err?.response?.data?.error || '💖 Đã thả tim lan tỏa năng lượng tích cực tới Cây Thần!');
+      setTimeout(() => setLikeBannerMsg(null), 4000);
+    } finally {
+      setTreeActionBusy(false);
+    }
+  };
+
+  const handleHarvestApple = async (appleIndex: number) => {
+    if (harvestedApples.includes(appleIndex)) return;
+    setHarvestedApples(prev => [...prev, appleIndex]);
+    setTreeEffect('HARVEST');
+    setTimeout(() => setTreeEffect('NONE'), 2200);
+    setLiveLogs(prev => [
+      {
+        id: `apple-${Date.now()}`,
+        icon: '🍎',
+        text: `${currentUser?.fullName || 'Bạn'} vừa thu hoạch Táo Vàng Tri Thức trên Cây Thần (+25 EXP Vườn & +15 EXP Pet)!`,
+        time: 'Vừa xong'
+      },
+      ...prev.slice(0, 7)
+    ]);
+    await handleWaterGarden();
   };
 
   const handleLeaveDepartment = async () => {
@@ -1210,11 +1311,224 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
           </button>
         </div>
 
+        {/* ========================================================================= */}
+        {/* INTERACTIVE SHARED SPIRIT TREE (CÂY THẦN KHU VƯỜN CHUNG - 5 STAGES)        */}
+        {/* ========================================================================= */}
+        {(() => {
+          const lvl = gardenData.gardenLevel || 1;
+          const stageName =
+            lvl === 1
+              ? 'Mầm Cây Tri Thức'
+              : lvl === 2
+              ? 'Cây Non Xanh Mát'
+              : lvl === 3
+              ? 'Cây Cổ Thụ Tỏa Bóng'
+              : lvl === 4
+              ? 'Cây Thần Đơm Hoa Kết Trái'
+              : 'Cây Thế Giới Huyền Thoại';
+          const scaleClass =
+            lvl === 1
+              ? 'scale-90'
+              : lvl === 2
+              ? 'scale-95'
+              : lvl === 3
+              ? 'scale-100'
+              : lvl === 4
+              ? 'scale-105'
+              : 'scale-110';
+
+          return (
+            <div
+              className="absolute left-1/2 top-[43%] -translate-x-1/2 -translate-y-1/2 z-15 flex flex-col items-center select-none"
+              style={{ filter: 'drop-shadow(0 10px 14px rgba(15,23,42,0.35))' }}
+            >
+              {/* Watering Rain Cloud Particle Effect */}
+              {treeEffect === 'WATERING' && (
+                <div className="absolute -top-20 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-30 animate-bounce">
+                  <div className="text-3xl">🌧️☁️🌧️</div>
+                  <div className="flex gap-2 text-base font-black text-sky-300 animate-ping">
+                    <span>💧</span>
+                    <span>💧</span>
+                    <span>💧</span>
+                  </div>
+                  <span className="mt-1 px-2.5 py-0.5 rounded-full bg-sky-500 text-white font-black text-[10px] border border-slate-950 shadow-sm whitespace-nowrap">
+                    +25 EXP Khu Vườn • +15 EXP Pet!
+                  </span>
+                </div>
+              )}
+
+              {/* Floating Hearts Blessing Effect */}
+              {treeEffect === 'HEARTS' && (
+                <div className="absolute -top-18 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-30 animate-bounce">
+                  <div className="flex gap-2 text-2xl">
+                    <span>💖</span>
+                    <span>✨</span>
+                    <span>💗</span>
+                    <span>🌸</span>
+                  </div>
+                  <span className="mt-1 px-2.5 py-0.5 rounded-full bg-rose-500 text-white font-black text-[10px] border border-slate-950 shadow-sm whitespace-nowrap">
+                    +15 EXP Vườn • 100% Hạnh Phúc cả phòng!
+                  </span>
+                </div>
+              )}
+
+              {/* Harvest Golden Apple Effect */}
+              {treeEffect === 'HARVEST' && (
+                <div className="absolute -top-16 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-30 animate-bounce">
+                  <div className="text-2xl">🍎✨🍯</div>
+                  <span className="mt-0.5 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] border border-slate-950 shadow-sm whitespace-nowrap">
+                    Thu hoạch Táo Vàng Tri Thức (+25 EXP)!
+                  </span>
+                </div>
+              )}
+
+              {/* Tree Title & Level Badge */}
+              <button
+                type="button"
+                onClick={() => setShowTreePanel(prev => !prev)}
+                className="mb-1.5 px-3 py-1 rounded-full bg-slate-900/90 hover:bg-slate-900 text-white border-2 border-amber-400 shadow-[0_2px_0_#000] flex items-center gap-1.5 transition cursor-pointer"
+                title="Nhấp vào Cây Thần để tương tác chung cùng cả phòng"
+              >
+                <span className="text-xs">🌳</span>
+                <span className="text-[11px] font-black text-amber-300">{stageName}</span>
+                <span className="text-[10px] font-mono font-black bg-emerald-500 text-slate-950 px-1.5 py-0.2 rounded-full">
+                  Lv.{lvl}
+                </span>
+              </button>
+
+              {/* Procedural Layered SVG / Pixel-Art Spirit Tree with Wind Sway & Clickable Apples */}
+              <div
+                onClick={() => setShowTreePanel(prev => !prev)}
+                className={`relative cursor-pointer transition-transform duration-500 hover:scale-105 ${scaleClass} ${
+                  treeEffect !== 'NONE' ? 'animate-pulse' : ''
+                }`}
+              >
+                {/* Glowing Aura behind high-level trees */}
+                <div
+                  className={`absolute inset-0 rounded-full blur-xl pointer-events-none transition-opacity ${
+                    lvl >= 3 ? 'bg-emerald-400/35 opacity-100' : 'bg-amber-300/20 opacity-70'
+                  }`}
+                />
+
+                <svg
+                  width="176"
+                  height="168"
+                  viewBox="0 0 176 168"
+                  className="overflow-visible"
+                  style={{ imageRendering: 'pixelated' }}
+                >
+                  {/* Ground Shadow */}
+                  <ellipse cx="88" cy="156" rx="54" ry="10" fill="rgba(15,23,42,0.35)" />
+
+                  {/* Grass & Roots */}
+                  <path
+                    d="M52 154 Q70 140 76 116 L100 116 Q106 140 124 154 Z"
+                    fill="#78350f"
+                    stroke="#0f172a"
+                    strokeWidth="3"
+                  />
+                  {/* Trunk */}
+                  <rect
+                    x="74"
+                    y="86"
+                    width="28"
+                    height="62"
+                    rx="6"
+                    fill="#92400e"
+                    stroke="#0f172a"
+                    strokeWidth="3"
+                  />
+                  {/* Trunk Wood Texture */}
+                  <path d="M84 96 V138 M92 104 V134" stroke="#78350f" strokeWidth="2.5" strokeLinecap="round" />
+
+                  {/* Back Canopy Foliage */}
+                  <circle cx="56" cy="76" r={lvl >= 2 ? 32 : 24} fill="#15803d" stroke="#0f172a" strokeWidth="3" />
+                  <circle cx="120" cy="76" r={lvl >= 2 ? 32 : 24} fill="#15803d" stroke="#0f172a" strokeWidth="3" />
+                  <circle cx="88" cy="48" r={lvl >= 3 ? 38 : 28} fill="#16a34a" stroke="#0f172a" strokeWidth="3" />
+
+                  {/* Front Bright Foliage */}
+                  <circle cx="68" cy="66" r="25" fill="#22c55e" />
+                  <circle cx="108" cy="66" r="25" fill="#22c55e" />
+                  <circle cx="88" cy="52" r="28" fill="#4ade80" />
+
+                  {/* Spring Blossoms (Lv.2+) */}
+                  {lvl >= 2 && (
+                    <>
+                      <circle cx="52" cy="68" r="4.5" fill="#f472b6" stroke="#0f172a" strokeWidth="1.5" />
+                      <circle cx="124" cy="70" r="4.5" fill="#f472b6" stroke="#0f172a" strokeWidth="1.5" />
+                      <circle cx="88" cy="30" r="5" fill="#fb7185" stroke="#0f172a" strokeWidth="1.5" />
+                    </>
+                  )}
+                </svg>
+
+                {/* Interactive Golden Energy Apples on the Tree Canopy (Click to harvest +EXP) */}
+                {[
+                  { id: 1, left: '28%', top: '34%' },
+                  { id: 2, left: '64%', top: '28%' },
+                  { id: 3, left: '46%', top: '48%' }
+                ].map(apple => {
+                  const isHarvested = harvestedApples.includes(apple.id);
+                  if (isHarvested) return null;
+                  return (
+                    <button
+                      key={apple.id}
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        void handleHarvestApple(apple.id);
+                      }}
+                      style={{ left: apple.left, top: apple.top }}
+                      title="Nhấp để thu hoạch Táo Năng Lượng (+25 EXP Khu Vườn & +15 EXP Pet)!"
+                      className="absolute w-7 h-7 rounded-full bg-amber-300/95 hover:bg-amber-200 border-2 border-slate-950 shadow-[0_2px_0_#000] flex items-center justify-center text-sm hover:scale-125 transition-transform animate-bounce cursor-pointer"
+                    >
+                      🍎
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quick Interactive Action Popover under the Spirit Tree */}
+              {showTreePanel && (
+                <div className="mt-1.5 bg-[#fffcf7]/95 backdrop-blur-xs border-2 border-slate-900 rounded-2xl shadow-[3px_3px_0px_#0f172a] p-2.5 flex items-center gap-2 z-30 animate-in fade-in">
+                  <button
+                    type="button"
+                    disabled={treeActionBusy}
+                    onClick={() => void handleWaterGarden()}
+                    className="px-2.5 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 font-black text-[11px] border-2 border-slate-900 shadow-[0_2px_0_#0f172a] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Droplets size={12} />
+                    <span>Tưới Cây (+25 EXP)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={treeActionBusy}
+                    onClick={() => void handleSendHearts()}
+                    className="px-2.5 py-1.5 rounded-xl bg-rose-400 hover:bg-rose-300 disabled:opacity-50 text-slate-950 font-black text-[11px] border-2 border-slate-900 shadow-[0_2px_0_#0f172a] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Heart size={12} className="fill-current" />
+                    <span>Chúc Phúc (+15 EXP)</span>
+                  </button>
+                  {harvestedApples.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setHarvestedApples([])}
+                      className="px-2 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[10px] border border-amber-400 cursor-pointer"
+                      title="Làm mới quả táo trên Cây Thần"
+                    >
+                      🌱 Mọc lại táo
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Roaming Pets in the Garden */}
         {gardenData.pets.map((p, idx) => {
-          const defaultLefts = [22, 48, 75, 34, 62];
+          const defaultLefts = [20, 34, 68, 80, 26];
           const leftPercent = p.positionX || defaultLefts[idx % defaultLefts.length];
-          const topPercent = p.positionY || 62 + (idx % 3) * 6;
+          const topPercent = p.positionY || 66 + (idx % 3) * 5;
 
           return (
             <div
@@ -1268,20 +1582,22 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
 
           <button
             type="button"
-            onClick={handleWaterGarden}
-            className="px-4 py-2 bg-slate-900/80 hover:bg-slate-900 text-white rounded-xl text-xs font-semibold backdrop-blur-xs border border-white/20 shadow-md transition active:scale-95 flex items-center gap-1.5"
+            disabled={treeActionBusy}
+            onClick={() => void handleWaterGarden()}
+            className="px-4 py-2 bg-slate-900/85 hover:bg-slate-900 disabled:opacity-60 text-white rounded-xl text-xs font-bold backdrop-blur-xs border border-white/20 shadow-md transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
           >
-            <Droplets size={14} className="text-blue-400" />
-            <span>Tưới cây vườn</span>
+            <Droplets size={14} className="text-sky-400" />
+            <span>Tưới Cây Thần (+25 EXP)</span>
           </button>
 
           <button
             type="button"
-            onClick={handleSendHearts}
-            className="px-4 py-2 bg-slate-900/80 hover:bg-slate-900 text-white rounded-xl text-xs font-semibold backdrop-blur-xs border border-white/20 shadow-md transition active:scale-95 flex items-center gap-1.5"
+            disabled={treeActionBusy}
+            onClick={() => void handleSendHearts()}
+            className="px-4 py-2 bg-slate-900/85 hover:bg-slate-900 disabled:opacity-60 text-white rounded-xl text-xs font-bold backdrop-blur-xs border border-white/20 shadow-md transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
           >
             <Heart size={14} className="text-pink-400 fill-pink-400" />
-            <span>Thả tim chung</span>
+            <span>Thả Tim Cây Thần (+15 EXP)</span>
           </button>
 
           <button
@@ -1307,12 +1623,27 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
           <div className="flex items-center justify-between pb-2 border-b border-slate-100">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
               <Clock size={16} className="text-slate-500" />
-              <span>Nhật Ký Tương Tác Vườn</span>
+              <span>Nhật Ký Tương Tác Cây Thần & Khu Vườn</span>
             </h3>
-            <span className="text-[11px] text-slate-400 font-medium">Cập nhật theo thời gian thực</span>
+            <span className="text-[11px] text-emerald-700 font-bold">● Đồng bộ Socket.IO thời gian thực</span>
           </div>
 
-          <div className="space-y-3 pt-1">
+          <div className="space-y-2.5 pt-1 max-h-52 overflow-y-auto">
+            {liveLogs.map(log => (
+              <div
+                key={log.id}
+                className="flex items-start justify-between text-xs p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 animate-in fade-in"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-base">{log.icon}</span>
+                  <span className="text-slate-800 font-semibold">{log.text}</span>
+                </div>
+                <span className="text-[10px] text-emerald-700 font-mono font-bold whitespace-nowrap ml-2">
+                  {log.time}
+                </span>
+              </div>
+            ))}
+
             <div className="flex items-start justify-between text-xs p-2.5 rounded-xl bg-slate-50 border border-slate-100">
               <div className="flex items-center gap-2">
                 <span className="text-rose-500 text-base">❤️</span>
@@ -1327,12 +1658,13 @@ export const SharedGarden: React.FC<SharedGardenProps> = ({
 
             <div className="flex items-start justify-between text-xs p-2.5 rounded-xl bg-slate-50 border border-slate-100">
               <div className="flex items-center gap-2">
-                <span className="text-amber-500 text-base">🍯</span>
+                <span className="text-amber-500 text-base">🍎</span>
                 <span className="text-slate-700">
-                  <strong className="text-slate-900 font-bold">Trần Minh Anh</strong> vừa thu hoạch quả táo năng lượng cùng Bento Boy.
+                  <strong className="text-slate-900 font-bold">Cây Thần Khu Vườn (Lv.{gardenData.gardenLevel})</strong> đang ban phước lành{' '}
+                  <strong className="text-emerald-700">x{gardenData.buffMultiplier} EXP</strong> cho toàn bộ thành viên trong phòng.
                 </span>
               </div>
-              <span className="text-[10px] text-slate-400 font-mono whitespace-nowrap ml-2">2 phút trước</span>
+              <span className="text-[10px] text-slate-400 font-mono whitespace-nowrap ml-2">Đang kích hoạt</span>
             </div>
 
             <div className="flex items-start justify-between text-xs p-2.5 rounded-xl bg-slate-50 border border-slate-100">

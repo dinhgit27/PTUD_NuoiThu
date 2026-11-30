@@ -130,6 +130,8 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
   const [floatingPetPos, setFloatingPetPos] = useState<{ x: number; y: number }>({ x: 24, y: 16 });
   const [isDraggingMiniTv, setIsDraggingMiniTv] = useState(false);
   const dragOffsetRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const miniTvSlotRef = useRef<HTMLDivElement>(null);
+  const [miniTvRect, setMiniTvRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
 
   const soundRef = useRef<Howl | null>(null);
   const youtubeFrameRef = useRef<HTMLIFrameElement>(null);
@@ -786,6 +788,35 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
   // Yes! Whenever the user leaves the Music tab (`isMinimizedToPet === true`) AND a track is playing/selected!
   const showFloatingTvAbovePet = isMinimizedToPet && Boolean(currentTrack && isPlaying);
 
+  useEffect(() => {
+    if (!isMinimizedToPet || !showFloatingTvAbovePet || !youtubeEmbedUrl) {
+      setMiniTvRect(null);
+      return;
+    }
+    const updateSlotRect = () => {
+      if (miniTvSlotRef.current) {
+        const rect = miniTvSlotRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setMiniTvRect({
+            top: Math.round(rect.top),
+            left: Math.round(rect.left),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height)
+          });
+        }
+      }
+    };
+    updateSlotRect();
+    const rafId = requestAnimationFrame(updateSlotRect);
+    window.addEventListener('resize', updateSlotRect);
+    window.addEventListener('scroll', updateSlotRect, true);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateSlotRect);
+      window.removeEventListener('scroll', updateSlotRect, true);
+    };
+  }, [isMinimizedToPet, showFloatingTvAbovePet, youtubeEmbedUrl, floatingPetPos.x, floatingPetPos.y, currentTrack?.id]);
+
   return (
     <>
       {/* ========================================================================= */}
@@ -859,7 +890,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
 
             {/* Screen Slot for Persistent YouTube Iframe or Audio Track Info */}
             {youtubeEmbedUrl ? (
-              <div className="h-[205px] w-full bg-black" />
+              <div ref={miniTvSlotRef} className="h-[205px] w-full bg-black" />
             ) : (
               <div className="p-3 bg-slate-900 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center font-black shrink-0">
@@ -1063,7 +1094,7 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                   className={
                     isMinimizedToPet
                       ? showFloatingTvAbovePet && youtubeEmbedUrl
-                        ? 'fixed z-[76] bg-black border-x-3 border-slate-950 overflow-hidden shadow-lg'
+                        ? 'fixed z-[76] bg-black overflow-hidden'
                         : 'fixed -left-[9999px] top-0 w-1 h-1 overflow-hidden opacity-0 pointer-events-none'
                       : `relative w-full bg-black flex items-center justify-center ${
                           compact
@@ -1075,12 +1106,19 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
                   }
                   style={
                     isMinimizedToPet && showFloatingTvAbovePet && youtubeEmbedUrl
-                      ? {
-                          left: `${floatingPetPos.x}px`,
-                          bottom: `${floatingPetPos.y + (pet ? 182 : 34)}px`,
-                          width: window.innerWidth < 640 ? '340px' : '380px',
-                          height: '205px'
-                        }
+                      ? miniTvRect
+                        ? {
+                            top: `${miniTvRect.top}px`,
+                            left: `${miniTvRect.left}px`,
+                            width: `${miniTvRect.width}px`,
+                            height: `${miniTvRect.height}px`
+                          }
+                        : {
+                            left: `${floatingPetPos.x + 3}px`,
+                            bottom: `${floatingPetPos.y + (pet ? 182 : 34)}px`,
+                            width: window.innerWidth < 640 ? '334px' : '374px',
+                            height: '205px'
+                          }
                       : undefined
                   }
                 >
@@ -1232,7 +1270,15 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({
               </div>
 
               {/* ================= RIGHT COLUMN: SEARCH, FAVORITE PLAYLIST & WATCH HISTORY ================= */}
-              <div className={isMinimizedToPet ? 'hidden' : `${isCinemaWide ? 'lg:col-span-12' : 'lg:col-span-5'} space-y-4`}>
+              <div
+                className={
+                  isMinimizedToPet
+                    ? 'hidden'
+                    : compact
+                    ? 'space-y-2.5 min-w-0 w-full'
+                    : `${isCinemaWide ? 'lg:col-span-12' : 'lg:col-span-5'} space-y-4`
+                }
+              >
                 {/* Search Input Bar */}
                 <form onSubmit={handleSearchSubmit} className="relative">
                   <div className="relative flex items-center">

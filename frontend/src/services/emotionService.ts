@@ -131,8 +131,131 @@ function softmax(arr: Float32Array | number[]): number[] {
   return exps.map(v => v / (sum || 1));
 }
 
+interface CropBox {
+  cropX: number;
+  cropY: number;
+  cropSize: number;
+  isValidFrame: boolean;
+}
+
 /**
- * Perform a burst scan: turn on camera -> capture 3-4 frames -> turn OFF camera immediately.
+ * Fallback Face Locator using YCbCr skin-tone chrominance clustering + center-weighted facial feature density.
+ * Ensures tight face cropping matching RAF-DB aligned training images even when window.FaceDetector is unavailable,
+ * and rejects covered/blacked-out webcam frames.
+ */
+function estimateFaceCropBox(
+  video: HTMLVideoElement,
+  probeCtx: CanvasRenderingContext2D,
+  probeW: number,
+  probeH: number,
+  vw: number,
+  vh: number
+): CropBox {
+  probeCtx.drawImage(video, 0, 0, probeW, probeH);
+  const { data } = probeCtx.getImageData(0, 0, probeW, probeH);
+  const total = probeW * probeH;
+
+  let lumaSum = 0;
+  let lumaSqSum = 0;
+
+  let weightSum = 0;
+  let weightedX = 0;
+  let weightedY = 0;
+  const skinPoints: { x: number; y: number; w: number }[] = [];
+
+  for (let y = 0; y < probeH; y++) {
+    // Vertical prior: faces typically sit in [10%..82%] height
+    const ny = y / probeH;
+    const vyWeight = ny >= 0.08 && ny <= 0.85 ? 1.0 - Math.abs(ny - 0.44) * 0.85 : 0.15;
+
+    for (let x = 0; x < probeW; x++) {
+      const idx = (y * probeW + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+
+      const yLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+      lumaSum += yLuma;
+      lumaSqSum += yLuma * yLuma;
+
+      // YCbCr conversion for human skin chrominance detection
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+
+      const isSkin =
+        yLuma > 35 &&
+        yLuma < 242 &&
+        cb >= 75 &&
+        cb <= 129 &&
+        cr >= 131 &&
+        cr <= 176 &&
+        r > g * 0.92 &&
+        r > b * 1.05;
+
+      if (isSkin) {
+        const nx = x / probeW;
+        const vxWeight = nx >= 0.12 && nx <= 0.88 ? 1.0 - Math.abs(nx - 0.5) * 0.9 : 0.15;
+        const w = vyWeight * vxWeight;
+        weightSum += w;
+        weightedX += x * w;
+        weightedY += y * w;
+        skinPoints.push({ x, y, w });
+      }
+    }
+  }
+
+  const meanLuma = lumaSum / total;
+  const varianceLuma = Math.max(0, lumaSqSum / total - meanLuma * meanLuma);
+  const stdLuma = Math.sqrt(varianceLuma);
+
+  // Reject completely dark, covered, or blank uniform frames
+  if (meanLuma < 10 || stdLuma < 4.5) {
+    return { cropX: 0, cropY: 0, cropSize: Math.min(vw, vh), isValidFrame: false };
+  }
+
+  const scaleX = vw / probeW;
+  const scaleY = vh / probeH;
+
+  // If we found a clear skin-tone cluster (at least 2.2% of probe pixels)
+  if (skinPoints.length >= total * 0.022 && weightSum > 0) {
+    const cx = weightedX / weightSum;
+    const cy = weightedY / weightSum;
+
+    let devX = 0;
+    let devY = 0;
+    for (const pt of skinPoints) {
+      devX += Math.abs(pt.x - cx) * pt.w;
+      devY += Math.abs(pt.y - cy) * pt.w;
+    }
+    const madX = devX / weightSum;
+    const madY = devY / weightSum;
+
+    // Estimate tight face box width/height in original video coordinates (+14% padding matching RAF-DB)
+    const estimatedFaceW = Math.max(madX * 3.4 * scaleX, Math.min(vw, vh) * 0.34);
+    const estimatedFaceH = Math.max(madY * 3.6 * scaleY, Math.min(vw, vh) * 0.36);
+    const rawSize = Math.max(estimatedFaceW, estimatedFaceH) * 1.14;
+    const cropSize = Math.round(
+      Math.max(Math.min(vw, vh) * 0.36, Math.min(Math.min(vw, vh) * 0.78, rawSize))
+    );
+
+    const centerRealX = cx * scaleX;
+    const centerRealY = cy * scaleY;
+
+    const cropX = Math.max(0, Math.min(vw - cropSize, Math.round(centerRealX - cropSize / 2)));
+    const cropY = Math.max(0, Math.min(vh - cropSize, Math.round(centerRealY - cropSize * 0.48)));
+
+    return { cropX, cropY, cropSize, isValidFrame: true };
+  }
+
+  // Tight upper-center portrait crop if lighting shifts skin chrominance
+  const cropSize = Math.round(Math.min(vw, vh) * 0.58);
+  const cropX = Math.round((vw - cropSize) / 2);
+  const cropY = Math.round(vh * 0.14);
+  return { cropX, cropY, cropSize, isValidFrame: true };
+}
+
+/**
+ * Perform a burst scan: turn on camera -> capture 4 frames with tight face crop -> turn OFF camera immediately.
  */
 export async function burstScanEmotion(options?: {
   maxWaitMs?: number;
@@ -147,8 +270,8 @@ export async function burstScanEmotion(options?: {
 
   isScanningNow = true;
   let stream: MediaStream | null = null;
-  const maxWait = options?.maxWaitMs ?? 3000;
-  const targetSamples = options?.sampleFrames ?? 3;
+  const maxWait = options?.maxWaitMs ?? 3500;
+  const targetSamples = options?.sampleFrames ?? 4;
 
   try {
     const session = await getEmotionSession();
@@ -176,8 +299,8 @@ export async function burstScanEmotion(options?: {
 
     await video.play();
 
-    // 2. Allow camera sensor 350ms to auto-adjust exposure
-    await new Promise(r => setTimeout(r, 350));
+    // 2. Allow camera sensor 400ms to auto-adjust exposure & white balance
+    await new Promise(r => setTimeout(r, 400));
 
     const canvas = document.createElement('canvas');
     canvas.width = MODEL_SIZE;
@@ -185,13 +308,24 @@ export async function burstScanEmotion(options?: {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
 
+    const probeW = 160;
+    const probeH = 120;
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = probeW;
+    probeCanvas.height = probeH;
+    const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    if (!probeCtx) return null;
+
     const collectedProbs: number[][] = [];
     const startTime = Date.now();
 
     // Detect Face if window.FaceDetector is available in Chromium / Electron
-    const hasNativeDetector = typeof (window as any).FaceDetector !== 'undefined';
+    const hasNativeDetector = typeof (window as unknown as { FaceDetector?: unknown }).FaceDetector !== 'undefined';
     const detector = hasNativeDetector
-      ? new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 1 })
+      ? new (window as unknown as { FaceDetector: new (opts: { fastMode: boolean; maxDetectedFaces: number }) => { detect: (v: HTMLVideoElement) => Promise<Array<{ boundingBox: { x: number; y: number; width: number; height: number } }>> } }).FaceDetector({
+          fastMode: true,
+          maxDetectedFaces: 1
+        })
       : null;
 
     while (Date.now() - startTime < maxWait && collectedProbs.length < targetSamples) {
@@ -201,31 +335,36 @@ export async function burstScanEmotion(options?: {
       let cropX = 0;
       let cropY = 0;
       let cropSize = Math.min(vw, vh);
+      let usedFaceBox = false;
+      let isValidFrame = true;
 
       if (detector) {
         try {
           const faces = await detector.detect(video);
           if (faces && faces.length > 0) {
             const box = faces[0].boundingBox;
-            const pad = Math.round(box.width * 0.15);
-            cropSize = Math.max(box.width, box.height) + pad * 2;
+            const pad = Math.round(box.width * 0.14);
+            cropSize = Math.min(Math.min(vw, vh), Math.max(box.width, box.height) + pad * 2);
             cropX = Math.max(0, Math.min(vw - cropSize, Math.round(box.x - pad)));
             cropY = Math.max(0, Math.min(vh - cropSize, Math.round(box.y - pad)));
-          } else {
-            // No face in this frame, wait next tick
-            await new Promise(r => setTimeout(r, 80));
-            continue;
+            usedFaceBox = true;
           }
         } catch {
-          // Fallback to center portrait crop
+          // Fallback to YCbCr adaptive face crop below
         }
       }
 
-      if (!detector) {
-        // Smart upper-center portrait crop where user face typically sits
-        cropSize = Math.round(Math.min(vw, vh) * 0.78);
-        cropX = Math.round((vw - cropSize) / 2);
-        cropY = Math.round(vh * 0.08);
+      if (!usedFaceBox) {
+        const estimated = estimateFaceCropBox(video, probeCtx, probeW, probeH, vw, vh);
+        cropX = estimated.cropX;
+        cropY = estimated.cropY;
+        cropSize = estimated.cropSize;
+        isValidFrame = estimated.isValidFrame;
+      }
+
+      if (!isValidFrame) {
+        await new Promise(r => setTimeout(r, 110));
+        continue;
       }
 
       ctx.clearRect(0, 0, MODEL_SIZE, MODEL_SIZE);
@@ -234,14 +373,31 @@ export async function burstScanEmotion(options?: {
       const imgData = ctx.getImageData(0, 0, MODEL_SIZE, MODEL_SIZE);
       const { data } = imgData;
 
-      // Convert RGBA -> Float32 planar tensor [1, 3, 224, 224] with ImageNet normalization
+      // Adaptive Dynamic Range Normalization (Auto-Levels for dim/backlit webcams)
       const totalPixels = MODEL_SIZE * MODEL_SIZE;
+      let minLuma = 255;
+      let maxLuma = 0;
+      for (let i = 0; i < totalPixels; i += 4) {
+        const luma = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+        if (luma < minLuma) minLuma = luma;
+        if (luma > maxLuma) maxLuma = luma;
+      }
+      const dynamicRange = maxLuma - minLuma;
+      const needsContrastStretch = dynamicRange > 20 && dynamicRange < 175;
+      const scale = needsContrastStretch ? 255.0 / dynamicRange : 1.0;
+      const offset = needsContrastStretch ? minLuma : 0;
+
+      // Convert RGBA -> Float32 planar tensor [1, 3, 224, 224] with ImageNet normalization
       const tensorData = new Float32Array(3 * totalPixels);
 
       for (let i = 0; i < totalPixels; i++) {
-        const r = data[i * 4] / 255.0;
-        const g = data[i * 4 + 1] / 255.0;
-        const b = data[i * 4 + 2] / 255.0;
+        const rawR = data[i * 4];
+        const rawG = data[i * 4 + 1];
+        const rawB = data[i * 4 + 2];
+
+        const r = Math.min(255, Math.max(0, (rawR - offset) * scale)) / 255.0;
+        const g = Math.min(255, Math.max(0, (rawG - offset) * scale)) / 255.0;
+        const b = Math.min(255, Math.max(0, (rawB - offset) * scale)) / 255.0;
 
         tensorData[i] = (r - MEAN[0]) / STD[0];
         tensorData[totalPixels + i] = (g - MEAN[1]) / STD[1];
@@ -256,14 +412,14 @@ export async function burstScanEmotion(options?: {
         collectedProbs.push(softmax(logits));
       }
 
-      await new Promise(r => setTimeout(r, 120));
+      await new Promise(r => setTimeout(r, 110));
     }
 
     if (collectedProbs.length === 0) {
       return null;
     }
 
-    // Average probabilities
+    // Average probabilities across sampled frames
     const avgProbs = new Array(7).fill(0);
     for (const p of collectedProbs) {
       for (let i = 0; i < 7; i++) {
@@ -307,7 +463,7 @@ export async function burstScanEmotion(options?: {
     saveLastMoodResult(scanResult);
     return scanResult;
   } catch (err) {
-    console.warn('Emotion burst scan error:', err);
+    console.warn('Emotion burst scan error (camera unavailable or blocked):', err);
     return null;
   } finally {
     // 3. CRITICAL: Guarantee camera hardware is completely shut down immediately

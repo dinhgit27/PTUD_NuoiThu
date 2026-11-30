@@ -262,8 +262,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     : 'Thành viên mới';
 
   const modalContent = (
-    <div className={`bg-slate-900 border border-slate-700/80 rounded-2xl w-full flex flex-col shadow-2xl text-slate-100 overflow-hidden ${
-      isModal ? 'max-w-2xl max-h-[92vh]' : 'max-w-3xl mx-auto'
+    <div className={`bg-slate-900 rounded-2xl w-full flex flex-col text-slate-100 overflow-hidden ${
+      isModal
+        ? 'border border-slate-700/80 shadow-2xl max-w-2xl max-h-[92vh]'
+        : 'border-3 border-slate-950 shadow-[5px_5px_0px_#0f172a] max-w-6xl mx-auto'
     }`}>
       {/* Modal Top Header with Hero Gradient */}
       <div className="relative bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 px-6 pt-6 pb-5 border-b border-white/10">

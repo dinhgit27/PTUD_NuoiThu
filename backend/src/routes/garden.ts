@@ -3,6 +3,8 @@ import { PrismaClient } from '@prisma/client';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { formatPetType } from '../utils/jsonHelper';
 import { ensureUserRoomSession, getRoomCategoryInfo } from './departments';
+import { QuestService } from '../services/questService';
+import { io } from '../server';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -210,11 +212,20 @@ router.post('/gift', requireAuth, async (req: AuthRequest, res: Response) => {
     // Add EXP to Department Garden
     const sender = await prisma.user.findUnique({ where: { id: senderId } });
     if (sender?.deptId) {
-      await prisma.department.update({
+      const updatedDept = await prisma.department.update({
         where: { id: sender.deptId },
         data: { gardenExp: { increment: 20 } }
       });
+      io.to(`garden_${sender.deptId}`).emit('garden_tree_interaction', {
+        type: 'GIFT',
+        userId: senderId,
+        userName: sender.fullName,
+        gardenExp: updatedDept.gardenExp,
+        gardenLevel: updatedDept.gardenLevel
+      });
     }
+
+    await QuestService.recordActionProgress(senderId, 'GARDEN', 1);
 
     res.status(201).json({
       message: `Đã gửi ${gift.item.name} tặng bé cưng của bạn ${gift.receiver.fullName}!`,
@@ -282,17 +293,29 @@ router.post('/water', requireAuth, async (req: AuthRequest, res: Response) => {
           deptId: dept.id,
           amount: petExpGain,
           source: 'GARDEN_WATER',
-          description: 'Tưới nước chăm sóc khu vườn chung phòng ban'
+          description: 'Tưới nước chăm sóc Cây Thần khu vườn chung phòng ban'
         }
       });
     }
 
+    await QuestService.recordActionProgress(userId, 'GARDEN', 1);
+
+    io.to(`garden_${dept.id}`).emit('garden_tree_interaction', {
+      type: 'WATER',
+      userId,
+      userName: user.fullName,
+      gardenExp: updatedDept.gardenExp,
+      gardenLevel: updatedDept.gardenLevel,
+      didLevelUp
+    });
+
     res.json({
       message: didLevelUp
-        ? `🌸 Tuyệt vời! Khu vườn chung "${dept.name}" đã thăng lên Cấp ${newGardenLevel}!`
-        : `💧 Bạn đã tưới nước cho cây vườn! Nhận thêm +${gardenExpGain} EXP Khu Vườn và +${petExpGain} EXP Bé cưng.`,
+        ? `🌸 Tuyệt vời! Cây Thần Khu vườn chung "${dept.name}" đã tiến hóa lên Cấp ${newGardenLevel}!`
+        : `💧 Bạn đã tưới nước cho Cây Thần khu vườn! Nhận thêm +${gardenExpGain} EXP Khu Vườn và +${petExpGain} EXP vào Bể chứa Bé cưng.`,
       gardenLevel: updatedDept.gardenLevel,
       gardenExp: updatedDept.gardenExp,
+      petExpGain,
       didLevelUp
     });
   } catch (error: any) {
@@ -354,13 +377,24 @@ router.post('/heart', requireAuth, async (req: AuthRequest, res: Response) => {
           deptId: dept.id,
           amount: gardenExpGain,
           source: 'GARDEN_HEART',
-          description: 'Thả tim lan tỏa năng lượng tích cực cho cả phòng ban'
+          description: 'Thả tim chúc phúc Cây Thần lan tỏa năng lượng tích cực cho cả phòng ban'
         }
       });
     }
 
+    await QuestService.recordActionProgress(userId, 'GARDEN', 1);
+
+    io.to(`garden_${dept.id}`).emit('garden_tree_interaction', {
+      type: 'HEART',
+      userId,
+      userName: user.fullName,
+      gardenExp: updatedDept.gardenExp,
+      gardenLevel: updatedDept.gardenLevel,
+      didLevelUp
+    });
+
     res.json({
-      message: '💖 Bạn đã thả tim lan tỏa năng lượng tích cực! Tất cả thú cưng trong phòng đã hồi phục 100% Hạnh phúc!',
+      message: '💖 Bạn đã thả tim chúc phúc Cây Thần! Tất cả thú cưng trong phòng đã hồi phục 100% Hạnh phúc (+15 EXP Khu vườn)!',
       gardenLevel: updatedDept.gardenLevel,
       gardenExp: updatedDept.gardenExp,
       didLevelUp

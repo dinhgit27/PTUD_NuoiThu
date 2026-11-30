@@ -906,9 +906,243 @@ BEGIN
 END
 GO
 
+-- ==============================================================================
+-- PHẦN 3: TỐI ƯU HÓA TRUY VẤN VỚI CHỈ MỤC PHỨC HỢP, VIEW, STORED PROCEDURE & TRIGGER (TC3 - CLO3)
+-- ==============================================================================
+
+-- 11. Bổ sung các Composite Non-Clustered Indexes tối ưu truy vấn thống kê & bảng xếp hạng
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_work_sessions_user_completed_time' AND object_id = OBJECT_ID('dbo.work_sessions'))
+BEGIN
+    CREATE NONCLUSTERED INDEX IX_work_sessions_user_completed_time
+    ON dbo.work_sessions (user_id, is_completed, start_time DESC)
+    INCLUDE (duration_minutes, focus_score, mode);
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_exp_records_dept_created' AND object_id = OBJECT_ID('dbo.exp_records'))
+BEGIN
+    CREATE NONCLUSTERED INDEX IX_exp_records_dept_created
+    ON dbo.exp_records (dept_id, created_at DESC)
+    INCLUDE (user_id, amount, source);
+END
+GO
+
+-- 12. View tổng hợp năng suất & cống hiến EXP theo phòng ban (vw_DepartmentProductivitySummary)
+IF OBJECT_ID('dbo.vw_DepartmentProductivitySummary', 'V') IS NOT NULL
+    DROP VIEW dbo.vw_DepartmentProductivitySummary;
+GO
+
+CREATE VIEW dbo.vw_DepartmentProductivitySummary
+AS
+SELECT
+    d.dept_id,
+    d.name AS department_name,
+    d.garden_level,
+    d.garden_exp,
+    COUNT(DISTINCT u.user_id) AS total_members,
+    ISNULL(SUM(ws.duration_minutes), 0) AS total_focus_minutes,
+    ISNULL(SUM(p.exp), 0) AS total_pet_exp,
+    ROUND(ISNULL(AVG(CAST(p.happiness AS FLOAT)), 100.0), 1) AS avg_pet_happiness
+FROM dbo.departments d
+LEFT JOIN dbo.users u ON u.dept_id = d.dept_id AND u.status = 'ACTIVE'
+LEFT JOIN dbo.user_pets p ON p.user_id = u.user_id
+LEFT JOIN dbo.work_sessions ws ON ws.user_id = u.user_id AND ws.is_completed = 1
+GROUP BY d.dept_id, d.name, d.garden_level, d.garden_exp;
+GO
+
+-- 13. Stored Procedure 1: Ghi nhận chăm sóc thú cưng an toàn giao dịch ACID & giới hạn Bể chứa EXP 3 lượt/ngày
+IF OBJECT_ID('dbo.sp_RecordPetCareAndExp', 'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_RecordPetCareAndExp;
+GO
+
+CREATE PROCEDURE dbo.sp_RecordPetCareAndExp
+    @UserId NVARCHAR(36),
+    @ActionType NVARCHAR(30), -- 'FEED', 'DRINK', 'STROKE'
+    @BaseExp INT = 30,
+    @HungerGain INT = 20,
+    @HappinessGain INT = 15
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @PetId NVARCHAR(36);
+    DECLARE @DeptId NVARCHAR(36);
+    DECLARE @DailyLeft INT;
+    DECLARE @CurrentExp INT;
+    DECLARE @CurrentLevel INT;
+    DECLARE @AwardedExp INT = 0;
+
+    BEGIN TRANSACTION;
+
+    SELECT @DeptId = dept_id FROM dbo.users WHERE user_id = @UserId;
+    SELECT
+        @PetId = pet_id,
+        @DailyLeft = daily_interactions_left,
+        @CurrentExp = exp,
+        @CurrentLevel = level
+    FROM dbo.user_pets WITH (UPDLOCK, ROWLOCK)
+    WHERE user_id = @UserId;
+
+    IF @PetId IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(N'Không tìm thấy thú cưng của người dùng.', 16, 1);
+        RETURN;
+    END
+
+    -- Kiểm tra giới hạn 3 lượt nhận EXP chăm sóc/ngày (Bể chứa EXP)
+    IF @DailyLeft > 0
+    BEGIN
+        SET @AwardedExp = @BaseExp;
+        SET @DailyLeft = @DailyLeft - 1;
+    END
+
+    DECLARE @NewExp INT = @CurrentExp + @AwardedExp;
+    DECLARE @NewLevel INT = 1 + (@NewExp / 100);
+
+    UPDATE dbo.user_pets
+    SET
+        hunger = CASE WHEN hunger + @HungerGain > 100 THEN 100 ELSE hunger + @HungerGain END,
+        happiness = CASE WHEN happiness + @HappinessGain > 100 THEN 100 ELSE happiness + @HappinessGain END,
+        exp = @NewExp,
+        level = CASE WHEN @NewLevel > @CurrentLevel THEN @NewLevel ELSE @CurrentLevel END,
+        daily_interactions_left = @DailyLeft,
+        last_interaction_at = SYSUTCDATETIME(),
+        updated_at = SYSUTCDATETIME()
+    WHERE pet_id = @PetId;
+
+    IF @AwardedExp > 0
+    BEGIN
+        INSERT INTO dbo.exp_records (exp_id, user_id, pet_id, dept_id, amount, source, description, created_at)
+        VALUES (NEWID(), @UserId, @PetId, @DeptId, @AwardedExp, @ActionType, N'Tương tác chăm sóc thú cưng nạp Bể chứa EXP', SYSUTCDATETIME());
+    END
+
+    COMMIT TRANSACTION;
+
+    SELECT
+        pet_id,
+        level,
+        exp,
+        hunger,
+        happiness,
+        daily_interactions_left,
+        @AwardedExp AS awarded_exp
+    FROM dbo.user_pets
+    WHERE pet_id = @PetId;
+END
+GO
+
+-- 14. Stored Procedure 2: Truy vấn Bảng xếp hạng cống hiến Phòng ban (Leaderboard tối ưu với Window Function)
+IF OBJECT_ID('dbo.sp_GetDepartmentLeaderboard', 'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_GetDepartmentLeaderboard;
+GO
+
+CREATE PROCEDURE dbo.sp_GetDepartmentLeaderboard
+    @DeptId NVARCHAR(36),
+    @TopN INT = 10
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT TOP (@TopN)
+        ROW_NUMBER() OVER (ORDER BY ISNULL(p.exp, 0) DESC, ISNULL(p.level, 1) DESC) AS rank_position,
+        u.user_id,
+        u.full_name,
+        u.email,
+        p.name AS pet_name,
+        ISNULL(p.level, 1) AS pet_level,
+        ISNULL(p.exp, 0) AS total_exp,
+        ISNULL(p.happiness, 100) AS pet_happiness,
+        (SELECT ISNULL(SUM(ws.duration_minutes), 0) FROM dbo.work_sessions ws WHERE ws.user_id = u.user_id AND ws.is_completed = 1) AS focus_minutes
+    FROM dbo.users u
+    INNER JOIN dbo.user_pets p ON p.user_id = u.user_id
+    WHERE u.dept_id = @DeptId AND u.status = 'ACTIVE'
+    ORDER BY total_exp DESC, pet_level DESC;
+END
+GO
+
+-- 15. Stored Procedure 3: Tưới Cây Thần Khu vườn chung & tự động tiến hóa 5 cấp
+IF OBJECT_ID('dbo.sp_WaterDepartmentGardenTree', 'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_WaterDepartmentGardenTree;
+GO
+
+CREATE PROCEDURE dbo.sp_WaterDepartmentGardenTree
+    @UserId NVARCHAR(36),
+    @DeptId NVARCHAR(36),
+    @GardenExpAdd INT = 25,
+    @PetExpAdd INT = 15
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    BEGIN TRANSACTION;
+
+    UPDATE dbo.departments
+    SET
+        garden_exp = garden_exp + @GardenExpAdd,
+        garden_level = CASE
+            WHEN (garden_exp + @GardenExpAdd) >= 2000 THEN 5
+            WHEN (garden_exp + @GardenExpAdd) >= 1200 THEN 4
+            WHEN (garden_exp + @GardenExpAdd) >= 600 THEN 3
+            WHEN (garden_exp + @GardenExpAdd) >= 250 THEN 2
+            ELSE 1
+        END,
+        updated_at = SYSUTCDATETIME()
+    WHERE dept_id = @DeptId;
+
+    UPDATE dbo.user_pets
+    SET
+        exp = exp + @PetExpAdd,
+        happiness = CASE WHEN happiness + 10 > 100 THEN 100 ELSE happiness + 10 END,
+        updated_at = SYSUTCDATETIME()
+    WHERE user_id = @UserId;
+
+    INSERT INTO dbo.exp_records (exp_id, user_id, dept_id, amount, source, description, created_at)
+    VALUES (NEWID(), @UserId, @DeptId, @GardenExpAdd, 'GARDEN_WATER', N'Tưới Cây Thần khu vườn phòng ban', SYSUTCDATETIME());
+
+    COMMIT TRANSACTION;
+
+    SELECT dept_id, name, garden_level, garden_exp FROM dbo.departments WHERE dept_id = @DeptId;
+END
+GO
+
+-- 16. Trigger tự động ghi nhận Audit Log bất biến khi thay đổi trạng thái hoặc quyền hạn tài khoản
+IF OBJECT_ID('dbo.trg_AuditUserStatusChange', 'TR') IS NOT NULL
+    DROP TRIGGER dbo.trg_AuditUserStatusChange;
+GO
+
+CREATE TRIGGER dbo.trg_AuditUserStatusChange
+ON dbo.users
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF UPDATE(status) OR UPDATE(role)
+    BEGIN
+        INSERT INTO dbo.audit_logs (log_id, admin_id, action, target_entity, target_id, old_value, new_value, performed_at)
+        SELECT
+            NEWID(),
+            NULL,
+            'USER_SECURITY_STATE_CHANGE',
+            'User',
+            i.user_id,
+            CONCAT(N'{"role":"', d.role, N'","status":"', d.status, N'"}'),
+            CONCAT(N'{"role":"', i.role, N'","status":"', i.status, N'"}'),
+            SYSUTCDATETIME()
+        FROM inserted i
+        INNER JOIN deleted d ON i.user_id = d.user_id
+        WHERE i.status <> d.status OR i.role <> d.role;
+    END
+END
+GO
+
 PRINT N'==============================================================================';
 PRINT N'✅ HOÀN TẤT KHỞI TẠO CƠ SỞ DỮ LIỆU SQL SERVER CHO OFFICEPET!';
-PRINT N'   - 26 bảng dữ liệu đã được đồng bộ chuẩn xác.';
+PRINT N'   - 28 bảng vật lý (26 bảng ứng dụng + bảng hệ thống), 38 khóa ngoại chuẩn 3NF.';
+PRINT N'   - 17 Non-Clustered Indexes, 1 View, 3 Stored Procedures & 1 Security Trigger.';
 PRINT N'   - 5 loài thú cưng mặc định (Mèo Shiro, Corgi Bento, Thỏ Mochi, Chim Cánh Cụt, Husky).';
 PRINT N'   - Tài khoản Admin: admin@techcorp.com / Admin@123';
 PRINT N'   - Tài khoản User:  hung@techcorp.com / User@123';

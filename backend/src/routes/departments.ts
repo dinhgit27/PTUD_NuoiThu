@@ -927,6 +927,9 @@ router.post('/messages', requireAuth, async (req: AuthRequest, res: Response) =>
     const { io } = await import('../server');
     io.to(`garden_${user.deptId}`).emit('room_chat_message', payload);
 
+    const { QuestService } = await import('../services/questService');
+    await QuestService.recordActionProgress(user.id, 'CHAT', 1);
+
     res.status(201).json(payload);
   } catch (error: any) {
     console.error('Post department message failed:', error);

@@ -49,6 +49,7 @@ EMOTION_VI = {
 print(">> Đang tải mô hình ONNX...")
 sess = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
 face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 print("✅ Mô hình đã sẵn sàng!")
 
 def softmax(x):
@@ -62,8 +63,10 @@ def burst_scan_once():
     now_str = time.strftime("%H:%M:%S")
     print(f"\n[{now_str}] 📷 Đang BẬT camera quét nhanh...")
     
-    # Dùng cv2.CAP_DSHOW trên Windows để bật/tắt camera mượt và nhanh nhất
+    # Dùng cv2.CAP_DSHOW trên Windows để bật/tắt camera mượt và nhanh nhất, có fallback CAP_ANY
     cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("  ⚠️ Không mở được webcam (có thể đang bị Zoom/Meet hoặc app khác sử dụng).")
         return None, 0.0
@@ -82,7 +85,8 @@ def burst_scan_once():
                 continue
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = face_cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(70, 70))
+            gray_eq = clahe.apply(gray)
+            faces = face_cascade.detectMultiScale(gray_eq, scaleFactor=1.15, minNeighbors=5, minSize=(64, 64))
             if len(faces) == 0:
                 continue
 

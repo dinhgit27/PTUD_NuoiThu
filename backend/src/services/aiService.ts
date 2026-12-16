@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI, SchemaType, FunctionDeclaration } from '@google/generative-ai';
+import { GoogleGenAI, ThinkingLevel, Type, FunctionDeclaration } from '@google/genai';
 import { PrismaClient } from '@prisma/client';
 import {
   getEnrichedRoomsList,
@@ -17,11 +17,32 @@ import {
 const prisma = new PrismaClient();
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
-const GEMINI_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-2.0-flash',
-  'gemini-2.5-flash',
-  'gemini-1.5-flash'
-];
+
+/**
+ * Chuẩn hóa chuỗi ưu tiên model Gemini 3.1+ (loại bỏ các tên model cũ hoặc không tồn tại như 3.5/3.8/1.5/2.0).
+ */
+export function resolveGemini31ModelChain(preferred?: string): string[] {
+  const candidates: string[] = [];
+  const cleanPref = preferred?.trim();
+  if (
+    cleanPref &&
+    !/^gemini-(?:1\.|2\.0|3\.[58])/i.test(cleanPref)
+  ) {
+    candidates.push(cleanPref);
+  }
+  for (const m of [
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3-flash-preview',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash'
+  ]) {
+    if (!candidates.includes(m)) {
+      candidates.push(m);
+    }
+  }
+  return candidates;
+}
 
 export type AIIntelligenceMode = 'DEEP_REASONING' | 'BALANCED' | 'CREATIVE';
 export type AITrainingCategory = 'QA_PAIR' | 'MEMORY_FACT' | 'KNOWLEDGE_DOC';
@@ -32,6 +53,8 @@ export interface AIBrainConfig {
   intelligenceMode: AIIntelligenceMode;
   autoLearnMemory: boolean;
   hasCustomKey: boolean;
+  hasServerGeminiKey?: boolean;
+  activeGeminiModel?: string;
   customGeminiKey?: string;
 }
 
@@ -44,9 +67,20 @@ export interface AITrainingItem {
   createdAt: number;
 }
 
+export interface CalendarTaskDraftAction {
+  date: string; // YYYY-MM-DD
+  time?: string; // HH:MM (24h)
+  title: string;
+  note?: string;
+  tag?: 'WORK' | 'STUDY' | 'MEET' | 'URGENT';
+}
+
 export interface ChatAction {
   type:
     | 'START_POMODORO'
+    | 'SCHEDULE_COUNTDOWN_TO_TIME'
+    | 'CONTROL_TIMER'
+    | 'ADD_CALENDAR_TASK'
     | 'PLAY_MEDIA'
     | 'STOP_MUSIC'
     | 'START_BREATHING'
@@ -56,10 +90,18 @@ export interface ChatAction {
     | 'CHANGE_ROOM'
     | 'PET_ACTION';
   duration?: number;
+  pomodoroMode?: 'STRICT' | 'RELAXED';
+  noteText?: string;
+  alarmTime?: string; // "HH:MM"
+  scheduledDate?: string; // "YYYY-MM-DD"
+  taskTitle?: string;
+  timerOperation?: 'PAUSE' | 'RESUME' | 'RESET' | 'STOP_ALARM' | 'SET_CLOCK_ALARM';
+  calendarTasks?: CalendarTaskDraftAction[];
+  focusView?: 'CALENDAR' | 'TIMER';
   category?: 'lofi_focus' | 'nature_relax' | 'funny_video';
   platform?: 'spotify' | 'youtube';
   query?: string;
-  tab?: 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS';
+  tab?: 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS' | 'SETTINGS';
   roomTopic?: string;
   roomName?: string;
   likesCount?: number;
@@ -77,6 +119,8 @@ export interface ChatResponse {
   petStateChange?: string;
   isComfortMode: boolean;
   action?: ChatAction;
+  /** Danh sách đầy đủ các hành động phối hợp khi người dùng ra câu lệnh phức tạp nhiều bước. */
+  actions?: ChatAction[];
   musicAction?: {
     query: string;
     autoPlay: boolean;
@@ -637,8 +681,50 @@ NĂNG LỰC CỐT LÕI CỦA BẠN:
 ${modeInstruction}${customPersonaBlock}${memoryBlock}${knowledgeBlock}${qaBlock}`;
 }
 
+function getVietnamClockContext(clientLocalNow?: string): {
+  todayDate: string;
+  tomorrowDate: string;
+  currentHHMM: string;
+  weekdayVi: string;
+  summary: string;
+} {
+  const weekdays = ['Chủ nhật', 'Thứ hai', 'Thứ ba', 'Thứ tư', 'Thứ năm', 'Thứ sáu', 'Thứ bảy'];
+  const now = new Date();
+  const vnNow = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const todayDate = `${vnNow.getFullYear()}-${pad(vnNow.getMonth() + 1)}-${pad(vnNow.getDate())}`;
+  const tmr = new Date(vnNow);
+  tmr.setDate(tmr.getDate() + 1);
+  const tomorrowDate = `${tmr.getFullYear()}-${pad(tmr.getMonth() + 1)}-${pad(tmr.getDate())}`;
+  const currentHHMM = `${pad(vnNow.getHours())}:${pad(vnNow.getMinutes())}`;
+  const weekdayVi = weekdays[vnNow.getDay()];
+  const summary = clientLocalNow
+    ? `${clientLocalNow} (Chuẩn hệ thống: ${weekdayVi}, ngày ${todayDate}, giờ ${currentHHMM}, ngày mai là ${tomorrowDate})`
+    : `${weekdayVi}, ngày ${todayDate}, giờ hiện tại ${currentHHMM} (24h), ngày mai là ${tomorrowDate}`;
+  return { todayDate, tomorrowDate, currentHHMM, weekdayVi, summary };
+}
+
 /**
- * Gọi Cloud Reasoning LLM (OpenAI-compatible endpoint miễn phí & thông minh)
+ * Phát hiện câu lệnh phức tạp (nhiều vế/nhiều hành động, đặt lịch kèm ghi chú, hoặc yêu cầu tư duy phân tích)
+ * để chuyển thẳng vào bộ não suy luận sâu Gemini 3.1 thay vì bắt từ khóa đơn lẻ.
+ */
+export function isComplexOrMultiIntentMessage(message: string): boolean {
+  const lower = message.toLowerCase().trim();
+  const wordCount = lower.split(/\s+/).filter(Boolean).length;
+  if (wordCount >= 10) return true;
+  if (
+    /\b(rồi|sau đó|xong rồi|đồng thời|kết hợp|cùng với|kèm theo|tiếp theo|với ghi chú|lời nhắc|ghi chú là|ghi vào lịch|thêm vào lịch|lên lịch|đặt lịch|tạo lịch|cuốn lịch|lịch làm việc|lịch trình|phân tích|tư duy|giải thích|tại sao|vì sao|như thế nào|làm thế nào|làm sao|tư vấn|lập kế hoạch|chia thời gian|sắp xếp|so sánh|chiến lược|nếu|nhưng)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Gọi Cloud Reasoning LLM (Dự phòng thông minh khi người dùng chưa gắn Gemini 3.1 API Key)
+ * Hỗ trợ suy luận rõ ràng và trích xuất đa hành động có cấu trúc <ACTIONS_JSON>.
  */
 async function callCloudReasoningLLM(
   systemPrompt: string,
@@ -646,24 +732,48 @@ async function callCloudReasoningLLM(
   userMessage: string,
   intelligenceMode: AIIntelligenceMode,
   fastVoice = false,
+  voiceReasoning = false,
+  clockSummary = '',
   callName = DEFAULT_PET_CALL_NAME,
   selfName = DEFAULT_PET_SELF_NAME
-): Promise<{ reply: string; reasoning?: string; modelUsed: string } | null> {
-  const effectiveSystemPrompt = fastVoice
-    ? `Bạn là thú cưng ảo thông minh của người dùng. Hãy trả lời câu nói của người dùng bằng tiếng Việt thật tự nhiên, lễ phép: LUÔN tự xưng "${selfName}" và gọi người dùng là "${callName}" (tuyệt đối không đổi danh xưng khác), cực kỳ ngắn gọn chỉ trong 1 đến 2 câu ngắn để đọc bằng giọng nói nhanh nhất.`
-    : systemPrompt;
+): Promise<{ reply: string; reasoning?: string; actions?: ChatAction[]; modelUsed: string } | null> {
+  const isComplex = voiceReasoning || isComplexOrMultiIntentMessage(userMessage);
+
+  const actionSchemaInstruction = `
+[THỜI GIAN HIỆN TẠI]: ${clockSummary}
+[ĐIỀU PHỐI TÁC VỤ THÔNG MINH]:
+Nếu câu lệnh của ${callName} có yêu cầu thao tác ứng dụng (ghi lịch làm việc, chạy hẹn giờ đếm ngược tới mốc giờ kèm lời nhắc theo ghi chú, bật Pomodoro, mở nhạc, chuyển trang, chăm sóc thú cưng...), bạn có thể thực thi NHIỀU tác vụ cùng lúc bằng cách gắn khối <ACTIONS_JSON>[...]</ACTIONS_JSON> ở cuối câu trả lời (tuyệt đối đúng cú pháp JSON mảng). Các kiểu action hợp lệ:
+- {"type":"ADD_CALENDAR_TASK","calendarTasks":[{"date":"YYYY-MM-DD","time":"HH:MM","title":"Tên việc","note":"Ghi chú lời nhắc","tag":"WORK|STUDY|MEET|URGENT"}]}
+- {"type":"SCHEDULE_COUNTDOWN_TO_TIME","alarmTime":"HH:MM","scheduledDate":"YYYY-MM-DD","taskTitle":"Tên việc","noteText":"Lời nhắc viết theo đúng ghi chú"}
+- {"type":"START_POMODORO","duration":25,"pomodoroMode":"STRICT|RELAXED","noteText":"Lời nhắc"}
+- {"type":"CONTROL_TIMER","timerOperation":"PAUSE|RESUME|RESET|STOP_ALARM|SET_CLOCK_ALARM","alarmTime":"HH:MM","noteText":"Lời nhắc"}
+- {"type":"PLAY_MEDIA","category":"lofi_focus","platform":"youtube","query":"nhạc lofi chill học bài"}
+- {"type":"STOP_MUSIC"}
+- {"type":"NAVIGATE_TAB","tab":"PET|SHOP|GARDEN|FOCUS|AI_CHAT|MUSIC|LEADERBOARD|QUESTS|SETTINGS","focusView":"CALENDAR|TIMER"}
+- {"type":"CHANGE_ROOM","room":"cafe|garden|office|beach|room"}
+- {"type":"PET_ACTION","petAction":"FEED|DRINK|STROKE|LEVEL_UP|SLEEPING|WAKING_UP|DANCING|EXERCISING|HAPPY|CELEBRATING|TYPING"}
+Nếu chỉ hỏi đáp tư duy thuần túy thì không cần gắn <ACTIONS_JSON>.`;
+
+  const effectiveSystemPrompt =
+    fastVoice && !isComplex
+      ? `Bạn là thú cưng ảo thông minh của người dùng. Hãy trả lời bằng tiếng Việt tự nhiên, lễ phép: LUÔN tự xưng "${selfName}" và gọi người dùng là "${callName}", súc tích trong 1-3 câu rõ ý.\n${actionSchemaInstruction}`
+      : `${systemPrompt}\n${
+          voiceReasoning
+            ? `\n[CHẾ ĐỘ GIAO TIẾP GIỌNG NÓI TƯ DUY CAO]: Hãy suy nghĩ thấu đáo mọi vế trong câu nói của ${callName}, thực thi đầy đủ các tác vụ được yêu cầu và trình bày câu trả lời tiếng Việt mạch lạc, sắc sảo trong 2–5 câu súc tích dễ nghe qua giọng đọc.`
+            : ''
+        }\n${actionSchemaInstruction}`;
 
   const messages = [
     { role: 'system', content: effectiveSystemPrompt },
-    ...history.slice(fastVoice ? -2 : -8).map(h => ({ role: h.role, content: h.content })),
+    ...history.slice(fastVoice && !isComplex ? -3 : -8).map(h => ({ role: h.role, content: h.content })),
     { role: 'user', content: userMessage }
   ];
 
   const temperature =
-    intelligenceMode === 'CREATIVE' ? 0.85 : intelligenceMode === 'DEEP_REASONING' ? 0.4 : 0.65;
+    intelligenceMode === 'CREATIVE' ? 0.8 : intelligenceMode === 'DEEP_REASONING' || isComplex ? 0.3 : 0.6;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), fastVoice ? 6500 : 18000);
+  const timeout = setTimeout(() => controller.abort(), fastVoice && !isComplex ? 9000 : 24000);
 
   try {
     const response = await fetch('https://text.pollinations.ai/openai', {
@@ -674,7 +784,7 @@ async function callCloudReasoningLLM(
       body: JSON.stringify({
         model: 'openai',
         temperature,
-        ...(fastVoice ? { max_tokens: 120 } : {}),
+        ...(fastVoice && !isComplex ? { max_tokens: 260 } : {}),
         messages
       }),
       signal: controller.signal
@@ -686,14 +796,29 @@ async function callCloudReasoningLLM(
 
     const data: any = await response.json();
     const msg = data?.choices?.[0]?.message;
-    const content = typeof msg?.content === 'string' ? msg.content.trim() : '';
+    let content = typeof msg?.content === 'string' ? msg.content.trim() : '';
     const reasoning = typeof msg?.reasoning === 'string' ? msg.reasoning.trim() : undefined;
+    let parsedActions: ChatAction[] | undefined;
 
-    if (content) {
+    const actionMatch = content.match(/<ACTIONS_JSON>([\s\S]*?)<\/ACTIONS_JSON>/i);
+    if (actionMatch) {
+      content = content.replace(/<ACTIONS_JSON>[\s\S]*?<\/ACTIONS_JSON>/gi, '').trim();
+      try {
+        const rawArr = JSON.parse(actionMatch[1].trim());
+        if (Array.isArray(rawArr)) {
+          parsedActions = rawArr.filter(a => a && typeof a.type === 'string');
+        }
+      } catch {
+        // Ignore malformed fallback action JSON
+      }
+    }
+
+    if (content || (parsedActions && parsedActions.length > 0)) {
       return {
-        reply: content,
+        reply: content || `Dạ ${callName}, ${selfName} đã thực hiện xong các yêu cầu cho ${callName} rồi ạ!`,
         reasoning,
-        modelUsed: data?.model ? `AI Brain (${data.model})` : 'AI Brain DeepLLM'
+        actions: parsedActions,
+        modelUsed: data?.model ? `Cloud Reasoning (${data.model})` : 'Cloud Deep Reasoning'
       };
     }
     return null;
@@ -705,17 +830,141 @@ async function callCloudReasoningLLM(
   }
 }
 
-// Cấu hình Function Declarations cho Gemini (khi người dùng nhập Custom Gemini Key hợp lệ)
+// ============================================================================
+// CẤU HÌNH BỘ CÔNG CỤ ĐA TÁC VỤ CHO GEMINI 3.1+ (@google/genai)
+// ============================================================================
+const addCalendarTasksDeclaration: FunctionDeclaration = {
+  name: 'addCalendarTasks',
+  description:
+    'Thêm một hoặc nhiều công việc / lịch hẹn / kế hoạch học tập vào cuốn Lịch làm việc của người dùng. Dùng khi người dùng yêu cầu ghi lịch, lên lịch trình, chia khung giờ làm việc trong ngày hoặc các ngày tới.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      tasks: {
+        type: Type.ARRAY,
+        description: 'Danh sách các mục công việc cần ghi vào cuốn lịch làm việc.',
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            date: {
+              type: Type.STRING,
+              description: 'Ngày thực hiện định dạng YYYY-MM-DD (ví dụ "2026-12-16").'
+            },
+            time: {
+              type: Type.STRING,
+              description: 'Giờ thực hiện định dạng 24h HH:MM (ví dụ "12:00", "14:30", "00:00"). Để rỗng nếu không gắn giờ cụ thể.'
+            },
+            title: {
+              type: Type.STRING,
+              description: 'Tên công việc hoặc sự kiện ngắn gọn, rõ ràng (ví dụ "Đi ngủ", "Họp bảo vệ đồ án").'
+            },
+            note: {
+              type: Type.STRING,
+              description: 'Ghi chú chi tiết / lời nhắc khi đến giờ (ví dụ "Phải đi ngủ đúng giờ để lấy sức").'
+            },
+            tag: {
+              type: Type.STRING,
+              description: "Phân loại nhãn: 'WORK' (Công việc), 'STUDY' (Học tập), 'MEET' (Họp/Hẹn), hoặc 'URGENT' (Quan trọng)."
+            }
+          },
+          required: ['date', 'title']
+        }
+      }
+    },
+    required: ['tasks']
+  }
+};
+
+const scheduleCountdownToTimeDeclaration: FunctionDeclaration = {
+  name: 'scheduleCountdownToTime',
+  description:
+    'Chạy bộ đếm ngược & báo thức trực tiếp từ thời điểm hiện tại tới đúng một mốc giờ cụ thể (ví dụ hẹn tới 12:00, 15:30), kèm lời nhắc viết theo ghi chú của người dùng.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      alarmTime: {
+        type: Type.STRING,
+        description: 'Mốc giờ đích theo định dạng 24h HH:MM (ví dụ "12:00", "15:30").'
+      },
+      scheduledDate: {
+        type: Type.STRING,
+        description: 'Ngày đích định dạng YYYY-MM-DD (mặc định là ngày hôm nay nếu không chỉ định ngày khác).'
+      },
+      taskTitle: {
+        type: Type.STRING,
+        description: 'Tên công việc gắn với mốc hẹn (ví dụ "Đi ngủ").'
+      },
+      noteText: {
+        type: Type.STRING,
+        description: 'Lời nhắc phát chuông & giọng nói khi đến giờ, viết đúng theo ghi chú người dùng yêu cầu.'
+      }
+    },
+    required: ['alarmTime']
+  }
+};
+
+const pomodoroDeclaration: FunctionDeclaration = {
+  name: 'startPomodoro',
+  description:
+    'Bắt đầu phiên đếm ngược Pomodoro làm việc tập trung hoặc nghỉ giải lao theo số phút yêu cầu (ví dụ 25 phút, 45 phút, 52 phút, nghỉ 5 phút).',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      duration: {
+        type: Type.NUMBER,
+        description: 'Thời lượng đếm ngược tính bằng phút (ví dụ: 5, 15, 25, 45, 52, 90).'
+      },
+      pomodoroMode: {
+        type: Type.STRING,
+        description: "Chế độ: 'STRICT' (Nghiêm túc tập trung) hoặc 'RELAXED' (Thư giãn / Nghỉ giải lao)."
+      },
+      noteText: {
+        type: Type.STRING,
+        description: 'Lời nhắc ghi chú hiển thị và đọc khi hết thời gian đếm ngược.'
+      }
+    },
+    required: ['duration']
+  }
+};
+
+const controlTimerDeclaration: FunctionDeclaration = {
+  name: 'controlTimer',
+  description:
+    'Điều khiển đồng hồ hẹn giờ hoặc chuông báo thức: tạm dừng (PAUSE), tiếp tục (RESUME), đặt lại (RESET), tắt chuông báo thức đang kêu (STOP_ALARM), hoặc chỉ gài báo thức theo mốc giờ (SET_CLOCK_ALARM).',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      timerOperation: {
+        type: Type.STRING,
+        description: "Thao tác: 'PAUSE', 'RESUME', 'RESET', 'STOP_ALARM', hoặc 'SET_CLOCK_ALARM'."
+      },
+      alarmTime: {
+        type: Type.STRING,
+        description: 'Mốc giờ HH:MM (24h) khi dùng SET_CLOCK_ALARM.'
+      },
+      noteText: {
+        type: Type.STRING,
+        description: 'Nhãn lời nhắc cho báo thức.'
+      }
+    },
+    required: ['timerOperation']
+  }
+};
+
 const navigateWebDeclaration: FunctionDeclaration = {
   name: 'navigateWeb',
   description:
-    'Chuyển trang hoặc mở các chức năng của ứng dụng OfficePet khi người dùng yêu cầu: Cửa hàng (SHOP), Nhiệm vụ (QUESTS), Bảng xếp hạng (LEADERBOARD), Phòng chung/Khu vườn (GARDEN), Đồng hồ Pomodoro (FOCUS), Trợ lý AI (AI_CHAT), Phòng thú cưng (PET), hoặc Nhạc Lofi (MUSIC).',
+    'Chuyển trang hoặc mở các phân hệ của ứng dụng OfficePet: Lịch làm việc & Pomodoro (FOCUS), Phòng thú cưng (PET), Cửa hàng (SHOP), Khu vườn / Phòng chung (GARDEN), Trợ lý AI (AI_CHAT), Nhạc Lofi (MUSIC), Bảng xếp hạng (LEADERBOARD), Nhiệm vụ (QUESTS), Cài đặt (SETTINGS).',
   parameters: {
-    type: SchemaType.OBJECT,
+    type: Type.OBJECT,
     properties: {
       tab: {
-        type: SchemaType.STRING,
-        description: "Tên trang cần mở: 'SHOP', 'QUESTS', 'LEADERBOARD', 'GARDEN', 'FOCUS', 'AI_CHAT', 'PET', 'MUSIC'."
+        type: Type.STRING,
+        description: "Tên phân hệ: 'FOCUS', 'PET', 'SHOP', 'GARDEN', 'AI_CHAT', 'MUSIC', 'LEADERBOARD', 'QUESTS', 'SETTINGS'."
+      },
+      focusView: {
+        type: Type.STRING,
+        description: "Khi tab là 'FOCUS', chọn chế độ hiển thị con: 'CALENDAR' (Cuốn lịch làm việc) hoặc 'TIMER' (Đồng hồ hẹn giờ & Pomodoro)."
       }
     },
     required: ['tab']
@@ -725,12 +974,12 @@ const navigateWebDeclaration: FunctionDeclaration = {
 const joinHotRoomDeclaration: FunctionDeclaration = {
   name: 'joinHotRoom',
   description:
-    'Tìm và vào phòng đang HOT nhất (nhiều Like nhất) tại Khu Vườn dựa theo chủ đề người dùng yêu cầu (chủ đề làm việc, học tập, thư giãn, sáng tạo, giao lưu).',
+    'Tìm và tham gia phòng chung đang HOT nhất (nhiều lượt Like nhất) tại Khu Vườn dựa theo chủ đề người dùng yêu cầu (làm việc, học tập, thư giãn, sáng tạo, giao lưu).',
   parameters: {
-    type: SchemaType.OBJECT,
+    type: Type.OBJECT,
     properties: {
       topic: {
-        type: SchemaType.STRING,
+        type: Type.STRING,
         description: "Chủ đề phòng: 'WORK', 'STUDY', 'CHILL', 'CREATIVE', 'SOCIAL', hoặc 'ALL'."
       }
     },
@@ -738,38 +987,25 @@ const joinHotRoomDeclaration: FunctionDeclaration = {
   }
 };
 
-const pomodoroDeclaration: FunctionDeclaration = {
-  name: 'startPomodoro',
-  description: 'Bắt đầu phiên làm việc tập trung Pomodoro hoặc hẹn giờ đếm ngược theo số phút người dùng yêu cầu.',
-  parameters: {
-    type: SchemaType.OBJECT,
-    properties: {
-      duration: {
-        type: SchemaType.NUMBER,
-        description: 'Thời gian tập trung tính theo phút (ví dụ: 10, 15, 25, 45, 60).'
-      }
-    },
-    required: ['duration']
-  }
-};
-
 const playMediaDeclaration: FunctionDeclaration = {
   name: 'playMedia',
-  description: 'Chỉ gọi hàm này khi người dùng YÊU CẦU RÕ RÀNG việc mở một bài hát cụ thể hoặc bật nhạc.',
+  description:
+    'Phát nhạc Lofi, mở bài hát cụ thể trên YouTube, phát Playlist Yêu Thích (__PLAY_FAVORITES__), Lịch sử nghe (__PLAY_HISTORY__) hoặc chuyển bài kế tiếp (__NEXT_TRACK__).',
   parameters: {
-    type: SchemaType.OBJECT,
+    type: Type.OBJECT,
     properties: {
       category: {
-        type: SchemaType.STRING,
+        type: Type.STRING,
         description: "Thể loại media: 'lofi_focus', 'nature_relax', 'funny_video'."
       },
       platform: {
-        type: SchemaType.STRING,
-        description: "Nền tảng phát media: 'spotify' hoặc 'youtube'."
+        type: Type.STRING,
+        description: "Nền tảng phát media: 'youtube' hoặc 'spotify'."
       },
       query: {
-        type: SchemaType.STRING,
-        description: 'Tên bài hát, ca sĩ hoặc từ khóa âm nhạc cụ thể.'
+        type: Type.STRING,
+        description:
+          'Tên bài hát/từ khóa âm nhạc, hoặc mã đặc biệt "__PLAY_FAVORITES__", "__PLAY_HISTORY__", "__NEXT_TRACK__", "__PREV_TRACK__".'
       }
     },
     required: ['category', 'platform']
@@ -778,42 +1014,110 @@ const playMediaDeclaration: FunctionDeclaration = {
 
 const stopMusicDeclaration: FunctionDeclaration = {
   name: 'stopMusic',
-  description: 'Tắt nhạc, dừng phát nhạc khi người dùng yêu cầu tắt nhạc hoặc dừng bài hát.',
+  description: 'Tắt nhạc hoặc dừng phát bài hát hiện tại.',
   parameters: {
-    type: SchemaType.OBJECT,
+    type: Type.OBJECT,
     properties: {}
+  }
+};
+
+const changeRoomThemeDeclaration: FunctionDeclaration = {
+  name: 'changeRoomTheme',
+  description: 'Đổi bối cảnh không gian phòng của thú cưng: Quán Cafe (cafe), Vườn Xuân (garden), Góc Zen Văn Phòng (office), Bãi Biển (beach), Phòng Trong Nhà (room).',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      room: {
+        type: Type.STRING,
+        description: "Mã không gian phòng: 'cafe', 'garden', 'office', 'beach', hoặc 'room'."
+      }
+    },
+    required: ['room']
+  }
+};
+
+const petCareAndActionDeclaration: FunctionDeclaration = {
+  name: 'petCareAndAction',
+  description:
+    'Thực hiện chăm sóc hoặc biểu cảm cho thú cưng ảo khi người dùng yêu cầu cho thú cưng ăn, uống nước, vuốt ve, thăng cấp, nhảy múa, tập thể dục, ngủ, thức dậy...',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      petAction: {
+        type: Type.STRING,
+        description:
+          "Hành động thú cưng: 'FEED', 'DRINK', 'STROKE', 'LEVEL_UP', 'SLEEPING', 'WAKING_UP', 'DANCING', 'EXERCISING', 'HAPPY', 'CELEBRATING', 'TYPING', 'WAVING'."
+      }
+    },
+    required: ['petAction']
   }
 };
 
 const breathingExerciseDeclaration: FunctionDeclaration = {
   name: 'startBreathingExercise',
-  description: 'Bắt đầu bài tập hít thở sâu thư giãn khi người dùng yêu cầu tập thở.',
+  description: 'Mở bài tập hít thở sâu 4-7-8 giúp giảm căng thẳng và thư giãn.',
   parameters: {
-    type: SchemaType.OBJECT,
+    type: Type.OBJECT,
     properties: {
       duration: {
-        type: SchemaType.NUMBER,
-        description: 'Thời lượng tập hít thở tính theo số phút (ví dụ: 1, 2, 3, 5 phút).'
+        type: Type.NUMBER,
+        description: 'Thời lượng tập hít thở tính theo phút (1, 2, 3, 5).'
       }
     },
     required: ['duration']
   }
 };
 
-const tools = [
+const gemini31Tools = [
   {
     functionDeclarations: [
+      addCalendarTasksDeclaration,
+      scheduleCountdownToTimeDeclaration,
+      pomodoroDeclaration,
+      controlTimerDeclaration,
       navigateWebDeclaration,
       joinHotRoomDeclaration,
-      pomodoroDeclaration,
       playMediaDeclaration,
       stopMusicDeclaration,
+      changeRoomThemeDeclaration,
+      petCareAndActionDeclaration,
       breathingExerciseDeclaration
     ]
   }
 ];
 
 export class AIService {
+  /**
+   * Tự động lấy Gemini API Key đang hoạt động: ưu tiên khóa riêng của người dùng trong ai_brain_config,
+   * sau đó tới GEMINI_API_KEY trong biến môi trường, hoặc khóa đã cấu hình trên máy cục bộ.
+   */
+  static async resolveActiveGeminiKey(userId?: string | null): Promise<string> {
+    try {
+      await ensureAITables();
+      if (userId) {
+        const rows = await prisma.$queryRawUnsafe<Array<{ custom_gemini_key: string }>>(
+          `SELECT "custom_gemini_key" FROM "ai_brain_config" WHERE "user_id" = ?`,
+          userId
+        );
+        const userKey = rows[0]?.custom_gemini_key?.trim();
+        if (userKey && userKey.length > 10) return userKey;
+      }
+      if (GEMINI_API_KEY && GEMINI_API_KEY.trim().length > 10) {
+        return GEMINI_API_KEY.trim();
+      }
+      const fallbackRows = await prisma.$queryRawUnsafe<Array<{ custom_gemini_key: string }>>(
+        `SELECT "custom_gemini_key" FROM "ai_brain_config" WHERE LENGTH(TRIM("custom_gemini_key")) > 10 ORDER BY "updated_at" DESC`
+      );
+      const anyKey = fallbackRows[0]?.custom_gemini_key?.trim();
+      if (anyKey && anyKey.length > 10) return anyKey;
+    } catch {
+      if (GEMINI_API_KEY && GEMINI_API_KEY.trim().length > 10) {
+        return GEMINI_API_KEY.trim();
+      }
+    }
+    return '';
+  }
+
   static async getBrainConfigAndTraining(userId: string): Promise<{
     config: AIBrainConfig;
     items: AITrainingItem[];
@@ -935,6 +1239,8 @@ export class AIService {
         intelligenceMode: (configRow.intelligence_mode as AIIntelligenceMode) || 'DEEP_REASONING',
         autoLearnMemory: Boolean(configRow.auto_learn_memory),
         hasCustomKey: Boolean(configRow.custom_gemini_key && configRow.custom_gemini_key.trim().length > 10),
+        hasServerGeminiKey: Boolean(GEMINI_API_KEY && GEMINI_API_KEY.trim().length > 10),
+        activeGeminiModel: resolveGemini31ModelChain(process.env.GEMINI_MODEL)[0],
         customGeminiKey: configRow.custom_gemini_key || ''
       },
       items,
@@ -1073,7 +1379,14 @@ export class AIService {
     };
   }
 
-  static async chatWithPet(userId: string, userMessage: string, fastVoice = false): Promise<ChatResponse> {
+  static async chatWithPet(
+    userId: string,
+    userMessage: string,
+    fastVoice = false,
+    options?: { voiceReasoning?: boolean; clientLocalNow?: string }
+  ): Promise<ChatResponse> {
+    const voiceReasoning = Boolean(options?.voiceReasoning);
+    const clockCtx = getVietnamClockContext(options?.clientLocalNow);
     const [user, recentChats, brainData] = await Promise.all([
       prisma.user.findUnique({
         where: { id: userId },
@@ -1124,12 +1437,15 @@ export class AIService {
 
     let finalReply = '';
     let reasoningText: string | undefined;
-    let modelUsed = 'AI Brain v2';
+    let modelUsed = 'Gemini 3.1 Reasoning';
     let learnedFact: string | undefined;
     let matchedTrainingId: string | undefined;
     let triggeredAction: ChatAction | undefined;
+    const triggeredActions: ChatAction[] = [];
     let relaxationSuggestion: ChatResponse['relaxationSuggestion'] | undefined;
     let customState: string | undefined;
+
+    const isComplexCommand = voiceReasoning || isComplexOrMultiIntentMessage(userMessage);
 
     // Auto-extract memory fact if enabled in both AI brain & user preference
     if (brainData.config.autoLearnMemory && (user.preference?.aiLearningEnabled ?? true)) {
@@ -1153,73 +1469,81 @@ export class AIService {
       }
     }
 
-    // 0. Check Hot Room Topic intent first ("any hãy vào phòng chủ đề làm việc", etc.)
-    const detectedRoomTopic = detectHotRoomTopicIntent(userMessage);
-    if (detectedRoomTopic) {
-      const joined = await AIService.joinHotRoomForUser(userId, detectedRoomTopic, callName, selfName);
-      if (joined) {
-        finalReply = joined.reply;
-        triggeredAction = joined.action;
-        modelUsed = 'Agent Action • Hot Room Finder';
+    // Chỉ dùng fast-path từ khóa đơn cho các câu lệnh cực ngắn 1 hành động (KHÔNG bắt nhầm câu lệnh phức tạp nhiều vế!)
+    if (!isComplexCommand) {
+      // 0. Check Hot Room Topic intent first ("any hãy vào phòng chủ đề làm việc", etc.)
+      const detectedRoomTopic = detectHotRoomTopicIntent(userMessage);
+      if (detectedRoomTopic) {
+        const joined = await AIService.joinHotRoomForUser(userId, detectedRoomTopic, callName, selfName);
+        if (joined) {
+          finalReply = joined.reply;
+          triggeredAction = joined.action;
+          triggeredActions.push(joined.action);
+          modelUsed = 'Agent Action • Hot Room Finder';
+        }
       }
-    }
 
-    // 1. Fast-path deterministic playlist / next-track / history intents
-    if (
-      !finalReply &&
-      (lowerMsg.includes('playlist yêu thích') ||
-        lowerMsg.includes('play list yêu thích') ||
-        lowerMsg.includes('danh sách yêu thích') ||
-        lowerMsg.includes('nhạc yêu thích') ||
-        lowerMsg.includes('bài yêu thích') ||
-        lowerMsg.includes('phát playlist') ||
-        lowerMsg.includes('mở playlist') ||
-        (lowerMsg.includes('yêu thích') &&
-          ['phát', 'mở', 'bật', 'nghe', 'playlist', 'danh sách', 'nhạc', 'bài'].some(w => lowerMsg.includes(w))))
-    ) {
-      triggeredAction = {
-        type: 'PLAY_MEDIA',
-        category: 'lofi_focus',
-        platform: 'youtube',
-        query: '__PLAY_FAVORITES__'
-      };
-      finalReply = `Dạ, ${selfName} mở và phát Playlist Yêu Thích cho ${callName} nghe ngay đây ạ! 🎵❤️`;
-      modelUsed = 'Agent Action • Music Control';
-    } else if (
-      !finalReply &&
-      ['đổi bài khác', 'chuyển bài', 'qua bài', 'bài tiếp theo', 'bài kế tiếp', 'mở bài khác', 'phát bài khác'].some(w =>
-        lowerMsg.includes(w)
-      )
-    ) {
-      triggeredAction = {
-        type: 'PLAY_MEDIA',
-        category: 'lofi_focus',
-        platform: 'youtube',
-        query: '__NEXT_TRACK__'
-      };
-      finalReply = `Dạ, ${selfName} đổi sang bài hát tiếp theo cho ${callName} nghe liền đây ạ! 🎶`;
-      modelUsed = 'Agent Action • Music Control';
-    } else if (
-      !finalReply &&
-      ['lịch sử xem', 'lịch sử nghe', 'phát lịch sử', 'mở lịch sử'].some(w => lowerMsg.includes(w))
-    ) {
-      triggeredAction = {
-        type: 'PLAY_MEDIA',
-        category: 'lofi_focus',
-        platform: 'youtube',
-        query: '__PLAY_HISTORY__'
-      };
-      finalReply = `Dạ, ${selfName} mở Lịch Sử Xem và phát lại bài gần nhất cho ${callName} ạ! 🕒🎵`;
-      modelUsed = 'Agent Action • Music Control';
-    }
+      // 1. Fast-path deterministic playlist / next-track / history intents
+      if (
+        !finalReply &&
+        (lowerMsg.includes('playlist yêu thích') ||
+          lowerMsg.includes('play list yêu thích') ||
+          lowerMsg.includes('danh sách yêu thích') ||
+          lowerMsg.includes('nhạc yêu thích') ||
+          lowerMsg.includes('bài yêu thích') ||
+          lowerMsg.includes('phát playlist') ||
+          lowerMsg.includes('mở playlist') ||
+          (lowerMsg.includes('yêu thích') &&
+            ['phát', 'mở', 'bật', 'nghe', 'playlist', 'danh sách', 'nhạc', 'bài'].some(w => lowerMsg.includes(w))))
+      ) {
+        triggeredAction = {
+          type: 'PLAY_MEDIA',
+          category: 'lofi_focus',
+          platform: 'youtube',
+          query: '__PLAY_FAVORITES__'
+        };
+        triggeredActions.push(triggeredAction);
+        finalReply = `Dạ, ${selfName} mở và phát Playlist Yêu Thích cho ${callName} nghe ngay đây ạ! 🎵❤️`;
+        modelUsed = 'Agent Action • Music Control';
+      } else if (
+        !finalReply &&
+        ['đổi bài khác', 'chuyển bài', 'qua bài', 'bài tiếp theo', 'bài kế tiếp', 'mở bài khác', 'phát bài khác'].some(w =>
+          lowerMsg.includes(w)
+        )
+      ) {
+        triggeredAction = {
+          type: 'PLAY_MEDIA',
+          category: 'lofi_focus',
+          platform: 'youtube',
+          query: '__NEXT_TRACK__'
+        };
+        triggeredActions.push(triggeredAction);
+        finalReply = `Dạ, ${selfName} đổi sang bài hát tiếp theo cho ${callName} nghe liền đây ạ! 🎶`;
+        modelUsed = 'Agent Action • Music Control';
+      } else if (
+        !finalReply &&
+        ['lịch sử xem', 'lịch sử nghe', 'phát lịch sử', 'mở lịch sử'].some(w => lowerMsg.includes(w))
+      ) {
+        triggeredAction = {
+          type: 'PLAY_MEDIA',
+          category: 'lofi_focus',
+          platform: 'youtube',
+          query: '__PLAY_HISTORY__'
+        };
+        triggeredActions.push(triggeredAction);
+        finalReply = `Dạ, ${selfName} mở Lịch Sử Xem và phát lại bài gần nhất cho ${callName} ạ! 🕒🎵`;
+        modelUsed = 'Agent Action • Music Control';
+      }
 
-    // 2. Check explicit short app commands (open shop, start pomodoro, play specific song, etc.)
-    if (!finalReply) {
-      const appCmd = detectExplicitAppCommand(userMessage, callName, selfName);
-      if (appCmd) {
-        triggeredAction = appCmd.action;
-        finalReply = appCmd.reply;
-        modelUsed = 'Agent Action • App Controller';
+      // 2. Check explicit short app commands (open shop, start pomodoro, play specific song, etc.)
+      if (!finalReply) {
+        const appCmd = detectExplicitAppCommand(userMessage, callName, selfName);
+        if (appCmd) {
+          triggeredAction = appCmd.action;
+          triggeredActions.push(appCmd.action);
+          finalReply = appCmd.reply;
+          modelUsed = 'Agent Action • App Controller';
+        }
       }
     }
 
@@ -1231,8 +1555,8 @@ export class AIService {
       }
     }
 
-    // Build rich system prompt with all trained knowledge & memories
-    const systemPrompt = buildRichSystemPrompt({
+    // Build rich system prompt with all trained knowledge, memories & real-time calendar/clock context
+    const baseSystemPrompt = buildRichSystemPrompt({
       petName,
       petType,
       petLevel,
@@ -1248,7 +1572,284 @@ export class AIService {
       trainingItems: brainData.items
     });
 
-    // 4. Primary Intelligence Engine: Real Cloud Reasoning LLM (Pollinations OpenAI-compatible Deep Reasoning)
+    const systemPrompt = `${baseSystemPrompt}
+
+[NGỮ CẢNH THỜI GIAN & LỊCH LÀM VIỆC HIỆN TẠI]:
+- Thời điểm hiện tại: ${clockCtx.summary}.
+- Khi ${callName} yêu cầu ghi lịch làm việc, chia khung giờ, hoặc hẹn đếm ngược tới mốc giờ (VD: "cài 12h đi ngủ với ghi chú phải đi ngủ rồi chạy hẹn giờ tới lúc đó"):
+  1. Hãy suy luận chính xác ngày YYYY-MM-DD và giờ 24h HH:MM ("12 giờ trưa" = "12:00", "12 giờ đêm" = "00:00", "3 giờ chiều" = "15:00").
+  2. Gọi ĐỒNG THỜI tất cả các tool phù hợp trong cùng lượt (ví dụ vừa gọi addCalendarTasks để lưu vào cuốn lịch, vừa gọi scheduleCountdownToTime để chạy đếm ngược tới mốc giờ đó với noteText viết đúng theo ghi chú của ${callName}, vừa gọi playMedia nếu ${callName} yêu cầu mở nhạc).
+  3. ${
+    voiceReasoning || fastVoice
+      ? `Vì ${callName} đang giao tiếp bằng giọng nói, hãy phân tích logic thật sâu bên trong, còn phần văn bản trả lời cho ${callName} hãy trình bày mạch lạc, thông minh, súc tích trong 2–5 câu dễ nghe qua giọng đọc tiếng Việt.`
+      : `Trình bày câu trả lời có cấu trúc rõ ràng, phân tích logic sâu sắc và dễ hiểu.`
+  }`;
+
+    // =========================================================================
+    // 4. BỘ NÃO CHÍNH SỐ 1: GOOGLE GEMINI 3.1+ DEEP REASONING & MULTI-TOOL AGENT
+    // =========================================================================
+    const activeGeminiKey =
+      brainData.config.customGeminiKey?.trim() || (await AIService.resolveActiveGeminiKey(userId));
+
+    if (!finalReply && activeGeminiKey) {
+      const ai = new GoogleGenAI({ apiKey: activeGeminiKey });
+      const candidateModels = resolveGemini31ModelChain(process.env.GEMINI_MODEL);
+
+      let rawHistory = historyChronological.map(chat => ({
+        role: (chat.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+        parts: [{ text: chat.message }]
+      }));
+      const firstUserIdx = rawHistory.findIndex(h => h.role === 'user');
+      if (firstUserIdx > 0) {
+        rawHistory = rawHistory.slice(firstUserIdx);
+      } else if (firstUserIdx === -1) {
+        rawHistory = [];
+      }
+
+      const contentsHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      for (const item of rawHistory.slice(-8)) {
+        if (contentsHistory.length === 0 || contentsHistory[contentsHistory.length - 1].role !== item.role) {
+          contentsHistory.push(item);
+        }
+      }
+      if (contentsHistory.length > 0 && contentsHistory[contentsHistory.length - 1].role === 'user') {
+        contentsHistory.pop();
+      }
+
+      for (const modelName of candidateModels) {
+        try {
+          const isGemini3Series = /^gemini-3/i.test(modelName);
+          const thinkingLevel =
+            brainData.config.intelligenceMode === 'DEEP_REASONING' || isComplexCommand
+              ? ThinkingLevel.HIGH
+              : ThinkingLevel.MEDIUM;
+
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              ...contentsHistory,
+              {
+                role: 'user',
+                parts: [{ text: userMessage }]
+              }
+            ],
+            config: {
+              systemInstruction: systemPrompt,
+              tools: gemini31Tools,
+              temperature:
+                brainData.config.intelligenceMode === 'CREATIVE'
+                  ? 0.8
+                  : brainData.config.intelligenceMode === 'DEEP_REASONING' || isComplexCommand
+                  ? 0.35
+                  : 0.6,
+              ...(isGemini3Series
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel,
+                      includeThoughts: true
+                    }
+                  }
+                : {})
+            }
+          });
+
+          // Trích xuất luồng tư duy nội tại (Thinking Trace) của Gemini 3.1
+          const candidateParts = response.candidates?.[0]?.content?.parts || [];
+          const thoughtChunks = candidateParts
+            .filter((p: any) => p && p.thought === true && typeof p.text === 'string')
+            .map((p: any) => p.text.trim())
+            .filter(Boolean);
+          if (thoughtChunks.length > 0) {
+            reasoningText = thoughtChunks.join('\n');
+          }
+
+          const functionCalls = response.functionCalls;
+          const actionSummaries: string[] = [];
+
+          if (functionCalls && functionCalls.length > 0) {
+            for (const call of functionCalls) {
+              const name = call.name;
+              const args = (call.args || {}) as Record<string, any>;
+
+              if (name === 'addCalendarTasks' && Array.isArray(args.tasks)) {
+                const tasks: CalendarTaskDraftAction[] = args.tasks
+                  .filter((t: any) => t && typeof t.title === 'string')
+                  .map((t: any) => ({
+                    date: typeof t.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : clockCtx.todayDate,
+                    time: typeof t.time === 'string' && /^\d{2}:\d{2}$/.test(t.time) ? t.time : '',
+                    title: String(t.title).trim(),
+                    note: typeof t.note === 'string' ? t.note.trim() : '',
+                    tag: ['WORK', 'STUDY', 'MEET', 'URGENT'].includes(String(t.tag))
+                      ? (t.tag as CalendarTaskDraftAction['tag'])
+                      : 'WORK'
+                  }));
+                if (tasks.length > 0) {
+                  triggeredActions.push({
+                    type: 'ADD_CALENDAR_TASK',
+                    calendarTasks: tasks
+                  });
+                  actionSummaries.push(
+                    `ghi ${tasks.length} mục vào Lịch làm việc (${tasks
+                      .map(t => `${t.time ? `${t.time} ` : ''}${t.title}`)
+                      .join(', ')})`
+                  );
+                }
+              } else if (name === 'scheduleCountdownToTime' && typeof args.alarmTime === 'string') {
+                const cleanTime = args.alarmTime.trim();
+                const taskTitle = typeof args.taskTitle === 'string' && args.taskTitle.trim() ? args.taskTitle.trim() : `Hẹn lúc ${cleanTime}`;
+                const noteText = typeof args.noteText === 'string' && args.noteText.trim() ? args.noteText.trim() : taskTitle;
+                const scheduledDate =
+                  typeof args.scheduledDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.scheduledDate)
+                    ? args.scheduledDate
+                    : clockCtx.todayDate;
+                triggeredActions.push({
+                  type: 'SCHEDULE_COUNTDOWN_TO_TIME',
+                  alarmTime: cleanTime,
+                  scheduledDate,
+                  taskTitle,
+                  noteText
+                });
+                actionSummaries.push(`chạy đếm ngược tới ${cleanTime} với lời nhắc "${noteText}"`);
+              } else if (name === 'startPomodoro') {
+                const duration = Math.max(1, Math.min(1440, Number(args.duration) || 25));
+                const pomodoroMode = args.pomodoroMode === 'RELAXED' ? 'RELAXED' : 'STRICT';
+                const noteText = typeof args.noteText === 'string' ? args.noteText.trim() : undefined;
+                triggeredActions.push({
+                  type: 'START_POMODORO',
+                  duration,
+                  pomodoroMode,
+                  noteText
+                });
+                actionSummaries.push(
+                  `bật hẹn giờ Pomodoro ${duration} phút${noteText ? ` (nhắc: "${noteText}")` : ''}`
+                );
+              } else if (name === 'controlTimer' && typeof args.timerOperation === 'string') {
+                const op = args.timerOperation as ChatAction['timerOperation'];
+                triggeredActions.push({
+                  type: 'CONTROL_TIMER',
+                  timerOperation: op,
+                  alarmTime: typeof args.alarmTime === 'string' ? args.alarmTime : undefined,
+                  noteText: typeof args.noteText === 'string' ? args.noteText : undefined
+                });
+                actionSummaries.push(
+                  op === 'STOP_ALARM'
+                    ? 'tắt chuông báo thức'
+                    : op === 'PAUSE'
+                    ? 'tạm dừng hẹn giờ'
+                    : op === 'RESUME'
+                    ? 'tiếp tục hẹn giờ'
+                    : op === 'RESET'
+                    ? 'đặt lại hẹn giờ'
+                    : `cài báo thức lúc ${args.alarmTime || ''}`
+                );
+              } else if (name === 'navigateWeb' && typeof args.tab === 'string') {
+                const tab = args.tab as ChatAction['tab'];
+                const focusView =
+                  args.focusView === 'CALENDAR' || args.focusView === 'TIMER' ? args.focusView : undefined;
+                triggeredActions.push({ type: 'NAVIGATE_TAB', tab, focusView });
+                actionSummaries.push(`mở mục ${focusView === 'CALENDAR' ? 'Lịch làm việc' : tab}`);
+              } else if (name === 'joinHotRoom') {
+                const topic = (args.topic || 'WORK') as string;
+                const joined = await AIService.joinHotRoomForUser(userId, topic, callName, selfName);
+                if (joined) {
+                  triggeredActions.push(joined.action);
+                  actionSummaries.push(`đưa ${callName} vào phòng HOT "${joined.action.roomName}"`);
+                }
+              } else if (name === 'playMedia') {
+                const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : 'nhạc lofi chill học bài';
+                triggeredActions.push({
+                  type: 'PLAY_MEDIA',
+                  category: (args.category as ChatAction['category']) || 'lofi_focus',
+                  platform: (args.platform as ChatAction['platform']) || 'youtube',
+                  query
+                });
+                actionSummaries.push(`phát nhạc "${query}"`);
+              } else if (name === 'stopMusic') {
+                triggeredActions.push({ type: 'STOP_MUSIC' });
+                actionSummaries.push('tắt nhạc');
+              } else if (name === 'changeRoomTheme' && typeof args.room === 'string') {
+                triggeredActions.push({
+                  type: 'CHANGE_ROOM',
+                  room: args.room as ChatAction['room']
+                });
+                actionSummaries.push(`đổi không gian phòng sang ${args.room}`);
+              } else if (name === 'petCareAndAction' && typeof args.petAction === 'string') {
+                triggeredActions.push({
+                  type: 'PET_ACTION',
+                  petAction: args.petAction
+                });
+                actionSummaries.push(`thực hiện hành động thú cưng (${args.petAction})`);
+              } else if (name === 'startBreathingExercise') {
+                const duration = Number(args.duration) || 2;
+                triggeredActions.push({ type: 'START_BREATHING', duration });
+                actionSummaries.push(`mở bài tập hít thở ${duration} phút`);
+              }
+            }
+          }
+
+          const directText = (response.text || '').trim();
+          const needsAnalyticalAnswer =
+            !directText &&
+            actionSummaries.length > 0 &&
+            /\?|phân tích|tư vấn|giải thích|tại sao|vì sao|như thế nào|làm sao|gợi ý|chiến lược|so sánh/i.test(userMessage);
+
+          if (directText) {
+            finalReply = directText;
+          } else if (needsAnalyticalAnswer) {
+            try {
+              const followUp = await ai.models.generateContent({
+                model: modelName,
+                contents: [
+                  ...contentsHistory,
+                  {
+                    role: 'user',
+                    parts: [
+                      {
+                        text: `${userMessage}\n\n(Hệ thống đã tự động thực thi xong các thao tác: ${actionSummaries.join(
+                          '; '
+                        )}. Bây giờ hãy trả lời và phân tích rõ ràng yêu cầu trên cho ${callName}.)`
+                      }
+                    ]
+                  }
+                ],
+                config: {
+                  systemInstruction: systemPrompt,
+                  temperature: 0.4,
+                  ...(isGemini3Series
+                    ? {
+                        thinkingConfig: {
+                          thinkingLevel: ThinkingLevel.MEDIUM
+                        }
+                      }
+                    : {})
+                }
+              });
+              finalReply = (followUp.text || '').trim();
+            } catch {
+              // Fall back to action summary below
+            }
+          }
+
+          if (!finalReply && actionSummaries.length > 0) {
+            finalReply = `Dạ ${callName}, ${selfName} đã suy nghĩ và hoàn tất ${actionSummaries.length} việc cho ${callName}: ${actionSummaries.join(
+              ', đồng thời '
+            )} rồi ạ! ✨`;
+          }
+
+          if (finalReply || triggeredActions.length > 0) {
+            triggeredAction = triggeredActions[0];
+            modelUsed = `Gemini (${modelName})`;
+            break;
+          }
+        } catch (geminiErr: any) {
+          console.warn(`[Gemini 3.1+ Brain] Model ${modelName} error:`, geminiErr?.message || geminiErr);
+        }
+      }
+    }
+
+    // =========================================================================
+    // 5. DỰ PHÒNG CLOUD REASONING LLM (KHI CHƯA CẤU HÌNH KHÓA GEMINI API KEY)
+    // =========================================================================
     if (!finalReply) {
       const chatHistoryForLLM = historyChronological.map(c => ({
         role: (c.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
@@ -1261,75 +1862,19 @@ export class AIService {
         userMessage,
         brainData.config.intelligenceMode,
         fastVoice,
+        voiceReasoning,
+        clockCtx.summary,
         callName,
         selfName
       );
 
       if (llmRes && llmRes.reply) {
         finalReply = llmRes.reply;
-        reasoningText = llmRes.reasoning;
+        reasoningText = llmRes.reasoning || reasoningText;
         modelUsed = llmRes.modelUsed;
-      }
-    }
-
-    // 5. Secondary Engine: Custom Gemini Key (if user provided their own key or .env key works)
-    const activeGeminiKey = brainData.config.customGeminiKey?.trim() || GEMINI_API_KEY;
-    if (!finalReply && activeGeminiKey) {
-      const genAI = new GoogleGenerativeAI(activeGeminiKey);
-
-      let rawHistory = historyChronological.map(chat => ({
-        role: chat.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: chat.message }]
-      }));
-      const firstUserIdx = rawHistory.findIndex(h => h.role === 'user');
-      if (firstUserIdx > 0) {
-        rawHistory = rawHistory.slice(firstUserIdx);
-      } else if (firstUserIdx === -1) {
-        rawHistory = [];
-      }
-
-      const history: typeof rawHistory = [];
-      for (const item of rawHistory) {
-        if (history.length === 0 || history[history.length - 1].role !== item.role) {
-          history.push(item);
-        }
-      }
-
-      for (const modelName of GEMINI_MODELS) {
-        try {
-          const model = genAI.getGenerativeModel({
-            model: modelName,
-            systemInstruction: systemPrompt,
-            tools
-          });
-
-          const chatSession = model.startChat({ history });
-          const result = await chatSession.sendMessage(userMessage);
-          const functionCalls = result.response.functionCalls();
-
-          if (functionCalls && functionCalls.length > 0) {
-            const call = functionCalls[0];
-            const { name, args } = call;
-            if (name === 'joinHotRoom') {
-              const topic = ((args as any)?.topic || 'WORK') as string;
-              const joined = await AIService.joinHotRoomForUser(userId, topic, callName, selfName);
-              if (joined) {
-                triggeredAction = joined.action;
-                finalReply = joined.reply;
-              }
-            } else if (name === 'startPomodoro') {
-              const duration = Number((args as any)?.duration) || 25;
-              triggeredAction = { type: 'START_POMODORO', duration };
-              finalReply = `Dạ, ${selfName} đã bật đồng hồ tập trung Pomodoro ${duration} phút cho ${callName} rồi ạ! ⏱️💪`;
-            }
-          } else {
-            finalReply = result.response.text();
-            modelUsed = `Gemini (${modelName})`;
-          }
-
-          if (finalReply) break;
-        } catch {
-          // Ignore and fall back
+        if (llmRes.actions && llmRes.actions.length > 0) {
+          triggeredActions.push(...llmRes.actions);
+          triggeredAction = triggeredActions[0];
         }
       }
     }
@@ -1425,13 +1970,16 @@ export class AIService {
         ? 'SAD'
         : 'HAPPY');
 
-    const musicAction =
-      triggeredAction?.type === 'PLAY_MEDIA'
-        ? {
-            query: triggeredAction.query || 'nhạc lofi chill học bài',
-            autoPlay: true
-          }
-        : undefined;
+    const mediaActionObj =
+      triggeredActions.find(a => a.type === 'PLAY_MEDIA') ||
+      (triggeredAction?.type === 'PLAY_MEDIA' ? triggeredAction : undefined);
+
+    const musicAction = mediaActionObj
+      ? {
+          query: mediaActionObj.query || 'nhạc lofi chill học bài',
+          autoPlay: true
+        }
+      : undefined;
 
     return {
       reply: finalReply,
@@ -1442,6 +1990,7 @@ export class AIService {
       petStateChange,
       isComfortMode: isStressed,
       action: triggeredAction,
+      actions: triggeredActions.length > 0 ? triggeredActions : triggeredAction ? [triggeredAction] : undefined,
       musicAction,
       relaxationSuggestion
     };

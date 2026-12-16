@@ -31,6 +31,7 @@ import { UserPet, AnimationState } from '../types';
 import { api } from '../services/api';
 import { PixelPetCanvas } from './PixelPetCanvas';
 import { playTtsSpeech, stopTtsSpeech } from '../utils/tts';
+import { appendCalendarTasksFromVoiceOrAI } from './WorkCalendar';
 
 interface AICompanionChatProps {
   pet: UserPet;
@@ -47,6 +48,9 @@ interface AICompanionChatProps {
 interface ChatAction {
   type:
     | 'START_POMODORO'
+    | 'SCHEDULE_COUNTDOWN_TO_TIME'
+    | 'CONTROL_TIMER'
+    | 'ADD_CALENDAR_TASK'
     | 'PLAY_MEDIA'
     | 'STOP_MUSIC'
     | 'START_BREATHING'
@@ -56,6 +60,17 @@ interface ChatAction {
     | 'CHANGE_ROOM'
     | 'PET_ACTION';
   duration?: number;
+  alarmTime?: string;
+  scheduledDate?: string;
+  taskTitle?: string;
+  noteText?: string;
+  calendarTasks?: Array<{
+    date: string;
+    time?: string;
+    title: string;
+    note?: string;
+    tag?: string;
+  }>;
   category?: 'lofi_focus' | 'nature_relax' | 'funny_video';
   platform?: 'spotify' | 'youtube';
   query?: string;
@@ -97,6 +112,8 @@ interface AIBrainState {
     intelligenceMode: 'DEEP_REASONING' | 'BALANCED' | 'CREATIVE';
     autoLearnMemory: boolean;
     hasCustomKey: boolean;
+    hasServerGeminiKey?: boolean;
+    activeGeminiModel?: string;
     customGeminiKey?: string;
   };
   items: AITrainingItem[];
@@ -333,34 +350,42 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
     }
   };
 
-  const executeChatAction = async (action?: ChatAction, musicAction?: { query: string; autoPlay: boolean }) => {
-    if (!action && !musicAction) return;
-
-    if (action?.type === 'JOIN_HOT_ROOM') {
-      await onMembershipChange?.();
-      onNavigateTab?.('GARDEN');
-      return;
+  const executeChatAction = async (
+    action?: ChatAction,
+    musicAction?: { query: string; autoPlay: boolean },
+    allActions?: ChatAction[]
+  ) => {
+    const list = allActions && allActions.length > 0 ? allActions : action ? [action] : [];
+    for (const act of list) {
+      if (act.type === 'ADD_CALENDAR_TASK' && act.calendarTasks && act.calendarTasks.length > 0) {
+        appendCalendarTasksFromVoiceOrAI(act.calendarTasks);
+        onNavigateTab?.('FOCUS');
+      } else if (act.type === 'JOIN_HOT_ROOM') {
+        await onMembershipChange?.();
+        onNavigateTab?.('GARDEN');
+      } else if (act.type === 'NAVIGATE_TAB' && act.tab) {
+        onNavigateTab?.(act.tab);
+      } else if (act.type === 'START_BREATHING' && onStartBreathing) {
+        onStartBreathing(act.duration || 2);
+      } else if (act.type === 'START_POMODORO' && onStartPomodoro) {
+        onStartPomodoro(act.duration || 25);
+      } else if (act.type === 'SCHEDULE_COUNTDOWN_TO_TIME' && act.alarmTime && onStartPomodoro) {
+        const [hh, mm] = act.alarmTime.split(':').map(Number);
+        if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
+          const now = new Date();
+          const target = new Date();
+          target.setHours(hh, mm, 0, 0);
+          if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+          const mins = Math.max(1, Math.ceil((target.getTime() - now.getTime()) / 60000));
+          onStartPomodoro(mins);
+        }
+      } else if (act.type === 'PLAY_MEDIA' && onMusicRequest) {
+        onMusicRequest(act.query || 'nhạc lofi chill học bài', true);
+      }
     }
 
-    if (action?.type === 'NAVIGATE_TAB' && action.tab) {
-      onNavigateTab?.(action.tab);
-      return;
-    }
-
-    if (action?.type === 'START_BREATHING' && onStartBreathing) {
-      onStartBreathing(action.duration || 2);
-      return;
-    }
-
-    if (action?.type === 'START_POMODORO' && onStartPomodoro) {
-      onStartPomodoro(action.duration || 25);
-      return;
-    }
-
-    if (musicAction && onMusicRequest) {
+    if (musicAction && onMusicRequest && !list.some(a => a.type === 'PLAY_MEDIA')) {
       onMusicRequest(musicAction.query || 'nhạc lofi chill học bài', musicAction.autoPlay ?? true);
-    } else if (action?.type === 'PLAY_MEDIA' && onMusicRequest) {
-      onMusicRequest(action.query || 'nhạc lofi chill học bài', true);
     }
   };
 
@@ -381,7 +406,9 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
     setIsLoading(true);
 
     try {
-      const res = await api.chatWithAI(trimmed);
+      const res = await api.chatWithAI(trimmed, false, {
+        clientLocalNow: new Date().toLocaleString('vi-VN', { hour12: false })
+      });
       const data = res.data;
 
       const petMsg: ChatMessage = {
@@ -416,8 +443,8 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
         playTtsSpeech(cleanSpeech);
       }
 
-      if (data.action || data.musicAction) {
-        await executeChatAction(data.action, data.musicAction);
+      if (data.action || data.actions || data.musicAction) {
+        await executeChatAction(data.action, data.musicAction, data.actions);
       }
     } catch {
       setMessages(prev => [
@@ -604,7 +631,7 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
               silenceStart = 0;
             } else if (hasSpoken) {
               if (!silenceStart) silenceStart = Date.now();
-              else if (Date.now() - silenceStart >= 300) {
+              else if (Date.now() - silenceStart >= 1100) {
                 clearInterval(checkSilence);
                 try { audioCtx.close(); } catch {}
                 if (chatMediaRecorderRef.current && chatMediaRecorderRef.current.state === 'recording') {
@@ -616,12 +643,12 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
         }
       } catch {}
 
-      // Hard safety timeout: max 7s
+      // Hard safety timeout: max 20s cho câu lệnh phức tạp
       setTimeout(() => {
         if (chatMediaRecorderRef.current && chatMediaRecorderRef.current.state === 'recording') {
           try { chatMediaRecorderRef.current.stop(); } catch {}
         }
-      }, 7000);
+      }, 20000);
     } catch {
       setIsListeningVoice(false);
     }
@@ -640,8 +667,8 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
       return;
     }
 
-    // Electron Desktop does not support Google Web Speech API, use MediaRecorder STT
-    if (isElectronApp) {
+    // Ưu tiên dùng Gemini 3.1 Multimodal Audio STT khi đã có Gemini Key (hoặc trên Electron) để nhận diện chuẩn xác câu dài phức tạp
+    if (isElectronApp || brainState.config.hasCustomKey || brainState.config.hasServerGeminiKey) {
       void startMediaRecorderDictation();
       return;
     }
@@ -1810,7 +1837,7 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
 
                   <div>
                     <label className="block text-xs font-black text-slate-900 uppercase tracking-wider mb-1">
-                      3. Khóa Gemini API Cá Nhân (Tùy chọn — Mặc định đã có Cloud Deep LLM miễn phí)
+                      3. Khóa Gemini 3.1+ API Cá Nhân (Kích hoạt Gemini 3.1 Pro Thinking & Nhận diện giọng nói Gemini 3.1)
                     </label>
                     <input
                       type="password"
@@ -1818,8 +1845,8 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
                       onChange={e => setCustomKeyDraft(e.target.value)}
                       placeholder={
                         brainState.config.hasCustomKey
-                          ? '•••••••• (Đã lưu khóa Gemini riêng — Nhập mới nếu muốn đổi)'
-                          : 'Dán AIzaSy... từ Google AI Studio nếu muốn dùng thêm Gemini Pro'
+                          ? '•••••••• (Đã lưu khóa Gemini 3.1+ riêng — Nhập mới nếu muốn đổi)'
+                          : 'Dán AIzaSy... từ Google AI Studio để bật Gemini 3.1 Pro Tư Duy Sâu'
                       }
                       className="w-full px-3.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-mono"
                     />

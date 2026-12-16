@@ -2,9 +2,9 @@ import { Request, Response, Router } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import axios from 'axios';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { requireAuth, requireUser, AuthRequest } from '../middleware/auth';
-import { AIService } from '../services/aiService';
+import { AIService, resolveGemini31ModelChain } from '../services/aiService';
 import { QuestService } from '../services/questService';
 import { formatUserPet, formatPetType } from '../utils/jsonHelper';
 import { getJwtSecret } from '../utils/jwt';
@@ -216,9 +216,8 @@ router.get('/tts', async (req: Request, res: Response) => {
 });
 
 /**
- * Speech-to-Text Proxy using Gemini
- * Converts user voice audio (base64) to accurate Vietnamese text.
- * Especially essential for Electron Desktop Overlay where Google Web Speech API is blocked.
+ * Speech-to-Text Proxy powered by Gemini 3.1+ Multimodal Audio Understanding
+ * Chuyển giọng nói tiếng Việt (kể cả câu lệnh dài, nhiều mệnh đề, mốc ngày giờ phức tạp & thuật ngữ chuyên môn) thành văn bản chuẩn xác cao.
  */
 router.post('/stt', async (req: Request, res: Response) => {
   try {
@@ -228,13 +227,75 @@ router.post('/stt', async (req: Request, res: Response) => {
     }
 
     const cleanBase64 = audio.includes(',') ? audio.split(',')[1] : audio;
-    const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+    const userId = tryGetUserId(req);
+    const activeGeminiKey = await AIService.resolveActiveGeminiKey(userId);
     const GROQ_API_KEY = process.env.GROQ_API_KEY || '';
 
     let rawText = '';
+    let sttEngine = '';
 
-    // 1. Try Groq Whisper first if configured (ultra-fast ~0.2s)
-    if (GROQ_API_KEY) {
+    // 1. Ưu tiên số 1: Gemini 3.1+ Multimodal Audio STT (độ chính xác ngữ cảnh cao cho câu lệnh phức tạp tiếng Việt)
+    if (activeGeminiKey) {
+      const candidateModels = resolveGemini31ModelChain(process.env.GEMINI_STT_MODEL || process.env.GEMINI_MODEL);
+      const ai = new GoogleGenAI({ apiKey: activeGeminiKey });
+      const rawMime = mimeType.split(';')[0].trim() || 'audio/webm';
+      const sttPrompt = `Bạn là hệ thống nhận diện giọng nói tiếng Việt độ chính xác cao (High-Precision Vietnamese Speech-to-Text) cho trợ lý quản lý thời gian & thú cưng ảo OfficePet (tên thú cưng: "Any").
+Hãy nghe kỹ toàn bộ tệp âm thanh và phiên âm ĐẦY ĐỦ, CHÍNH XÁC từng mệnh đề người dùng nói, đặc biệt là các câu lệnh dài, câu hỏi tư duy nhiều vế, lịch trình công việc và mốc thời gian.
+
+NGỮ CẢNH TỪ VỰNG & CẤU TRÚC CÂU LỆNH CẦN NHẬN DIỆN CHUẨN:
+- Lời gọi / đánh thức: "Hello", "Hello Any", "Hey Any", "Any ơi", "Đại ca", "Em ơi".
+- Quản lý thời gian & Lịch làm việc: "lịch làm việc", "ghi vào lịch", "thêm lịch trình", "hôm nay", "ngày mai", "thứ hai..chủ nhật", các mốc giờ 24h hoặc 12h ("12 giờ trưa", "14 giờ 30", "3 giờ chiều", "22 giờ tối", "0 giờ đêm"), "với ghi chú là", "lời nhắc là", "chạy hẹn giờ tới", "đếm ngược tới", "Pomodoro", "chế độ nghiêm túc", "nghỉ giải lao".
+- Điều phối đa tác vụ & Tư duy: "phân tích", "lập kế hoạch", "chia thời gian", "tư vấn", "rồi sau đó", "đồng thời", "kết hợp", "bật nhạc Lofi", "playlist yêu thích", "vào phòng chủ đề làm việc/học tập", "cho pet ăn", "uống nước", "vuốt ve", "thăng cấp".
+
+QUY TẮC BẮT BUỘC:
+1. Chép lại đầy đủ trọn vẹn câu nói tiếng Việt (không cắt bớt vế sau của câu dài), viết đúng chính tả và dấu câu tự nhiên để giữ rõ quan hệ nhân quả / thứ tự các bước.
+2. Tuyệt đối KHÔNG trả lời câu hỏi, KHÔNG giải thích, KHÔNG bọc trong dấu ngoặc kép, chỉ xuất ra văn bản phiên âm.
+3. Nếu âm thanh hoàn toàn chỉ là tiếng ồn nền, tiếng thở hoặc khoảng lặng không có tiếng người nói, trả về chuỗi rỗng.`;
+
+      for (const mName of candidateModels) {
+        try {
+          const isGemini3Series = /^gemini-3/i.test(mName);
+          const response = await ai.models.generateContent({
+            model: mName,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: rawMime,
+                      data: cleanBase64
+                    }
+                  },
+                  { text: sttPrompt }
+                ]
+              }
+            ],
+            config: {
+              temperature: 0,
+              maxOutputTokens: 1024,
+              ...(isGemini3Series
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel: ThinkingLevel.LOW
+                    }
+                  }
+                : {})
+            }
+          });
+          rawText = (response.text || '').trim();
+          if (rawText) {
+            sttEngine = mName;
+            break;
+          }
+        } catch (mErr: any) {
+          console.warn(`[Gemini 3.1+ STT] Model ${mName} failed:`, mErr?.message || mErr);
+        }
+      }
+    }
+
+    // 2. Dự phòng Groq Whisper Large v3 khi chưa cấu hình Gemini API Key
+    if (!rawText && GROQ_API_KEY) {
       try {
         const audioBuffer = Buffer.from(cleanBase64, 'base64');
         const formData = new FormData();
@@ -242,63 +303,21 @@ router.post('/stt', async (req: Request, res: Response) => {
         formData.append('file', blob, 'audio.webm');
         formData.append('model', 'whisper-large-v3');
         formData.append('language', 'vi');
-        formData.append('prompt', 'OfficePet, Hello, Hello Any, Hê lô, Cho ăn, Uống nước, Vuốt ve, Đi ngủ, Thức dậy, Bật Pomodoro, Hẹn giờ, Báo thức, Mở nhạc, Lofi, Đi dạo, Cửa hàng');
+        formData.append(
+          'prompt',
+          'OfficePet, Hey Any, Hello Any, lịch làm việc, ghi chú lời nhắc, hẹn giờ tới 12 giờ, bật Pomodoro, phân tích kế hoạch làm việc, mở nhạc Lofi, cho pet ăn, uống nước'
+        );
 
         const groqRes = await axios.post('https://api.groq.com/openai/v1/audio/transcriptions', formData, {
           headers: {
             Authorization: `Bearer ${GROQ_API_KEY}`
           },
-          timeout: 8000
+          timeout: 12000
         });
         rawText = groqRes.data?.text || '';
+        if (rawText) sttEngine = 'whisper-large-v3';
       } catch (err: any) {
-        console.warn('Groq STT failed, falling back to Gemini:', err?.message || err);
-      }
-    }
-
-    // 2. Ultra-fast Gemini STT (optimized for instant low-latency speech recognition)
-    if (!rawText && GEMINI_API_KEY) {
-      const candidateModels = [
-        process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
-        'gemini-flash-latest',
-        'gemini-3.8-flash'
-      ];
-      for (const mName of candidateModels) {
-        try {
-          const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
-          const rawMime = mimeType.split(';')[0].trim() || 'audio/webm';
-          const prompt =
-            `Bạn là bộ máy chuyển đổi giọng nói thành văn bản (Speech-to-Text) tiếng Việt cho ứng dụng thú cưng ảo OfficePet tên là "Any".
-Hãy chép lại chính xác lời nói trong tệp âm thanh ngắn này.
-
-TỪ ĐIỂN TỪ KHÓA & KHẨU LỆNH (Ưu tiên nhận diện chính xác các từ này khi nghe âm tương tự):
-- Tên pet / Gọi pet: Ưu tiên nhận diện từ "Hello", "Hello Any", "Hê lô", "Hi". Khi người dùng cất tiếng chào hoặc gọi đầu câu (nghe na ná "Hello", "Hê lô", "He lo", "Hi", "Hey", "Alo", "Anh ơi", "Em ơi"), ưu tiên ghi nhận chuẩn xác thành "Hello" hoặc "Hello Any".
-- Chăm sóc: "Cho ăn", "Uống nước", "Vuốt ve", "Xoa đầu", "Đi ngủ", "Thức dậy", "Tập thể dục", "Nhảy múa", "Đói không".
-- Tiện ích: "Bật Pomodoro", "Hẹn giờ", "Tắt hẹn giờ", "Đặt báo thức", "Tắt báo thức", "Mở nhạc", "Tắt nhạc", "Nhạc Lofi", "Đổi bài khác", "Bài tiếp theo", "Bài trước", "Đi dạo", "Dừng lại", "Mở cửa hàng", "Nhiệm vụ", "Bảng xếp hạng", "Thăng cấp".
-- Trò chuyện: "Kể chuyện cười", "Hát một bài", "Chào buổi sáng", "Chào buổi tối", "Hôm nay ăn gì", "Thời tiết thế nào".
-
-QUY TẮC BẮT BUỘC:
-1. Chỉ trả về đúng câu nói ngắn được phiên âm.
-2. Tuyệt đối không thêm dấu ngoặc kép, không giải thích, không kèm lời chào hay mô tả âm thanh.
-3. Nếu âm thanh là tiếng ồn ngẫu nhiên, tiếng thở hoặc im lặng không có tiếng người nói, chỉ trả về chuỗi rỗng.`;
-          const model = genAI.getGenerativeModel({
-            model: mName,
-            generationConfig: { maxOutputTokens: 60, temperature: 0 }
-          });
-          const result = await model.generateContent([
-            {
-              inlineData: {
-                mimeType: rawMime,
-                data: cleanBase64
-              }
-            },
-            prompt
-          ]);
-          rawText = result.response.text() || '';
-          if (rawText) break;
-        } catch (mErr: any) {
-          console.warn(`[STT] Model ${mName} failed:`, mErr?.message || mErr);
-        }
+        console.warn('Groq STT fallback failed:', err?.message || err);
       }
     }
 
@@ -308,7 +327,7 @@ QUY TẮC BẮT BUỘC:
       .replace(/^["'`]|["'`]$/g, '')
       .trim();
 
-    return res.json({ transcript });
+    return res.json({ transcript, sttEngine: sttEngine || 'none' });
   } catch (error: any) {
     console.error('STT proxy error:', error?.message || error);
     return res.status(500).json({ error: 'Nhận diện giọng nói thất bại', details: error?.message });
@@ -1106,6 +1125,8 @@ router.post('/chat', async (req: AuthRequest, res: Response) => {
     const userId = req.user!.id;
     const message = typeof req.body.message === 'string' ? req.body.message.trim() : '';
     const fastVoice = Boolean(req.body.fastVoice);
+    const voiceReasoning = Boolean(req.body.voiceReasoning);
+    const clientLocalNow = typeof req.body.clientLocalNow === 'string' ? req.body.clientLocalNow.trim().slice(0, 120) : undefined;
 
     if (!message || message.length > 2000) {
       return res.status(400).json({ error: 'Vui lòng nhập tin nhắn.' });
@@ -1118,7 +1139,10 @@ router.post('/chat', async (req: AuthRequest, res: Response) => {
       return res.status(409).json({ error: 'Hãy chọn thú cưng trước khi bắt đầu trò chuyện.' });
     }
 
-    const aiResult = await AIService.chatWithPet(userId, message, fastVoice);
+    const aiResult = await AIService.chatWithPet(userId, message, fastVoice, {
+      voiceReasoning,
+      clientLocalNow
+    });
 
     // If petStateChange specified, update pet
     if (aiResult.petStateChange) {

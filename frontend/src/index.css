@@ -224,3 +224,31 @@
 .desktop-pet-window .animate-pulse {
   animation: none !important;
 }
+
+/* ===================================================================
+   Linh vật mèo trên Lịch làm việc & Đồng hồ hẹn giờ
+   =================================================================== */
+@keyframes cat-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes cat-idle {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-2px) rotate(-1.5deg); }
+}
+
+.animate-cat-bob {
+  animation: cat-bob 0.9s ease-in-out infinite;
+}
+
+.animate-cat-idle {
+  animation: cat-idle 3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-cat-bob,
+  .animate-cat-idle {
+    animation: none;
+  }
+}

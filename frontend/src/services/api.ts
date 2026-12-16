@@ -99,9 +99,13 @@ export const api = {
   finishSession: (data: any) => apiClient.post('/pet/session/finish', data),
   getSessionStats: () => apiClient.get('/pet/sessions'),
   setDailyGoal: (targetHours: number) => apiClient.post('/pet/daily-goal', { targetHours }),
-  chatWithAI: (message: string, fastVoice?: boolean) => apiClient.post('/pet/chat', { message, fastVoice }),
+  chatWithAI: (
+    message: string,
+    fastVoice?: boolean,
+    options?: { voiceReasoning?: boolean; clientLocalNow?: string }
+  ) => apiClient.post('/pet/chat', { message, fastVoice, ...options }),
   transcribeAudio: (audio: string, mimeType?: string) =>
-    apiClient.post<{ transcript: string }>('/pet/stt', { audio, mimeType }),
+    apiClient.post<{ transcript: string; sttEngine?: string }>('/pet/stt', { audio, mimeType }),
   getChatHistory: () => apiClient.get('/pet/chat/history'),
   clearChatHistory: () => apiClient.delete('/pet/chat/history'),
   getAIBrain: () => apiClient.get('/pet/ai-brain'),

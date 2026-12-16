@@ -1,13 +1,37 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic, Volume2, VolumeX, Sparkles, HelpCircle, ChevronDown, ChevronUp, Radio, Square, Loader2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Mic, MicOff, Volume2, VolumeX, Sparkles, HelpCircle, ChevronDown, ChevronUp, Radio, Loader2, Brain, KeyRound, Check, ShieldCheck } from 'lucide-react';
 import { AnimationState } from '../types';
 import { api } from '../services/api';
 import { playTtsSpeech, stopTtsSpeech, onTtsStateChange, isTtsSpeaking } from '../utils/tts';
 import { capitalizeStart, formatAddressing, getActiveAddressing, isSoundAllowed, subscribeAddressing } from '../utils/petAddressing';
+import { appendCalendarTasksFromVoiceOrAI } from './WorkCalendar';
+import { ScheduledCalendarTaskMeta } from './PomodoroTimer';
 
 export type NavTab = 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS' | 'SETTINGS' | 'ADMIN';
 export type RoomTheme = 'cafe' | 'garden' | 'office' | 'beach' | 'room';
 export type ModalTarget = 'FRIENDS' | 'GUIDE' | 'BREATHING' | 'PET_SELECTOR';
+
+export interface VoiceTimerExtraOptions {
+  exactSeconds?: number;
+  targetTimestamp?: number;
+  noteText?: string;
+  pomodoroMode?: 'STRICT' | 'RELAXED';
+  calendarTask?: ScheduledCalendarTaskMeta;
+}
+
+/**
+ * Phát hiện các câu lệnh phức tạp (nhiều mệnh đề, lập lịch kèm ghi chú, điều phối nhiều tác vụ, hoặc câu hỏi tư duy phân tích)
+ * để chuyển thẳng vào bộ não suy luận sâu Gemini 3.1 Pro thay vì bắt từ khóa đơn lẻ.
+ */
+function isComplexVoiceCommand(cmd: string): boolean {
+  const clean = cmd.toLowerCase().trim();
+  const wordCount = clean.split(/\s+/).filter(Boolean).length;
+  if (wordCount >= 9) return true;
+  return /\b(rồi|sau đó|xong rồi|đồng thời|kết hợp|cùng với|kèm theo|tiếp theo|với ghi chú|lời nhắc|ghi chú là|ghi vào lịch|thêm vào lịch|lên lịch|đặt lịch|tạo lịch|cuốn lịch|lịch làm việc|lịch trình|phân tích|tư duy|giải thích|tại sao|vì sao|như thế nào|làm thế nào|làm sao|tư vấn|lập kế hoạch|chia thời gian|sắp xếp|so sánh|chiến lược|nếu|nhưng)\b/i.test(
+    clean
+  );
+}
 
 interface VoiceAssistantProps {
   petName: string;
@@ -18,7 +42,7 @@ interface VoiceAssistantProps {
   onAction: (state: AnimationState, message: string) => void;
   onChangeRoom?: (theme: RoomTheme) => void;
   onChangeScale?: (scale: 'SMALL' | 'MEDIUM' | 'LARGE') => void;
-  onNavigate?: (tab: NavTab) => void;
+  onNavigate?: (tab: NavTab, focusView?: 'CALENDAR' | 'TIMER') => void;
   onOpenModal?: (modal: ModalTarget) => void;
   onSpeechBubble?: (text: string) => void;
   onPlayMusic?: (query: string, autoPlay: boolean) => void;
@@ -29,7 +53,8 @@ interface VoiceAssistantProps {
     autoStart: boolean,
     action?: 'START' | 'PAUSE' | 'RESUME' | 'RESET' | 'STOP_ALARM' | 'SET_CLOCK_ALARM',
     alarmTime?: string,
-    alarmLabel?: string
+    alarmLabel?: string,
+    extra?: VoiceTimerExtraOptions
   ) => void;
   compact?: boolean;
   embedded?: boolean;
@@ -841,9 +866,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     (text: string) => rawOnSpeechBubble(formatAddressing(text)),
     [rawOnSpeechBubble]
   );
-  const shouldAutoListenOnMount = autoListen !== undefined
-    ? autoListen
-    : (!embedded ? true : false);
+  const shouldAutoListenOnMount = Boolean(autoListen);
 
   const [recorderState, setRecorderState] = useState<'IDLE' | 'RECORDING' | 'TRANSCRIBING'>('IDLE');
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -858,8 +881,34 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
   const [isListeningActive, setIsListeningActive] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
 
+  // Hộp thoại thông báo yêu cầu cấp quyền Micro khi người dùng bấm "Bật Voice"
+  const [showPermissionPrompt, setShowPermissionPrompt] = useState<boolean>(false);
+  const [requestingMicPermission, setRequestingMicPermission] = useState<boolean>(false);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+
+  // Gemini 3.1+ High-Accuracy Audio & Deep Reasoning States
+  const [isThinkingAI, setIsThinkingAI] = useState<boolean>(false);
+  const [lastReasoning, setLastReasoning] = useState<string | null>(null);
+  const [showReasoningTrace, setShowReasoningTrace] = useState<boolean>(false);
+  const [lastModelUsed, setLastModelUsed] = useState<string | null>(null);
+  const [lastSttEngine, setLastSttEngine] = useState<string | null>(null);
+  const [lastAiReply, setLastAiReply] = useState<string | null>(null);
+  const [hasGemini31Key, setHasGemini31Key] = useState<boolean>(false);
+  const hasGemini31KeyRef = useRef<boolean>(false);
+  hasGemini31KeyRef.current = hasGemini31Key;
+  const [activeGeminiModelName, setActiveGeminiModelName] = useState<string>('gemini-3.1-pro-preview');
+  const [preferGemini31Stt, setPreferGemini31Stt] = useState<boolean>(false);
+  const [showGeminiKeyBox, setShowGeminiKeyBox] = useState<boolean>(false);
+  const [geminiKeyInput, setGeminiKeyInput] = useState<string>('');
+  const [savingGeminiKey, setSavingGeminiKey] = useState<boolean>(false);
+
   const instanceIdRef = useRef<string>(`va_${Math.random().toString(36).slice(2, 9)}`);
   const useVadFallbackRef = useRef<boolean>(false);
+  const preferGemini31SttRef = useRef<boolean>(false);
+  preferGemini31SttRef.current = preferGemini31Stt;
+  const pttCheckIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pttAudioCtxRef = useRef<AudioContext | null>(null);
+  const wasContinuousBeforePttRef = useRef<boolean>(false);
   const isContinuousModeRef = useRef<boolean>(shouldAutoListenOnMount);
   const isAudioPlayingRef = useRef<boolean>(false);
   const recognitionRef = useRef<any>(null);
@@ -952,6 +1001,54 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     isAwakeRef.current = isAwake;
   }, [isAwake]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!localStorage.getItem('officepet_token')) return;
+    api
+      .getAIBrain()
+      .then(res => {
+        if (cancelled) return;
+        const cfg = res.data?.config;
+        const keyReady = Boolean(cfg?.hasCustomKey || cfg?.hasServerGeminiKey);
+        setHasGemini31Key(keyReady);
+        if (cfg?.activeGeminiModel) {
+          setActiveGeminiModelName(cfg.activeGeminiModel);
+        }
+        if (keyReady) {
+          setPreferGemini31Stt(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSaveGemini31Key = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanKey = geminiKeyInput.trim();
+    if (!cleanKey || savingGeminiKey) return;
+    setSavingGeminiKey(true);
+    try {
+      const res = await api.updateAIBrainConfig({
+        customGeminiKey: cleanKey,
+        intelligenceMode: 'DEEP_REASONING'
+      });
+      const cfg = res.data?.config;
+      const keyReady = Boolean(cfg?.hasCustomKey || cfg?.hasServerGeminiKey);
+      setHasGemini31Key(keyReady);
+      if (cfg?.activeGeminiModel) setActiveGeminiModelName(cfg.activeGeminiModel);
+      setPreferGemini31Stt(true);
+      setGeminiKeyInput('');
+      setShowGeminiKeyBox(false);
+      onSpeechBubble('🧠 Đã kích hoạt Gemini 3.1 Pro Thinking & Nhận diện giọng nói Gemini 3.1 độ chính xác cao!');
+    } catch {
+      onSpeechBubble('Chưa lưu được khóa Gemini, đại ca kiểm tra lại kết nối giúp em nhé!');
+    } finally {
+      setSavingGeminiKey(false);
+    }
+  };
+
   // Synchronize with global TTS state (App.tsx, MusicPlayer.tsx, VoiceAssistant) to block mic self-echo
   useEffect(() => {
     const unsubscribe = onTtsStateChange((speaking) => {
@@ -986,6 +1083,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         // TTS ended + 300ms room echo cooldown completed: restart continuous recognition immediately
         if (isContinuousModeRef.current && (!activeMicInstanceId || activeMicInstanceId === instanceIdRef.current)) {
           if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
           restartTimerRef.current = setTimeout(() => {
             startContinuousListeningRef.current();
           }, 45);
@@ -1011,6 +1118,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           setIsListeningActive(false);
           stopVadListeningRef.current();
           if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
           if (recognitionRef.current) {
             try { recognitionRef.current.abort(); } catch {}
           }
@@ -1046,20 +1163,30 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   const wakeGreetingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Trigger wake state ("HEY ANY" / "ANY" detected) -> Step 1 of 2-step workflow
+  // Trigger wake state ("HEY ANY" detected) -> Bước 1 của chu trình 1 lần đối thoại: Pet thưa lại rồi mở cửa sổ nhận 1 câu lệnh
   const triggerWakeState = useCallback(
     (silentVoice = false) => {
       setIsAwake(true);
       isAwakeRef.current = true;
       pendingPrefixRef.current = '';
+      setLiveTranscript('');
       if (aiFallbackTimerRef.current) clearTimeout(aiFallbackTimerRef.current);
       if (wakeGreetingTimerRef.current) clearTimeout(wakeGreetingTimerRef.current);
 
+      // Nếu trên Web đang chạy Web Speech để canh từ gọi "Hey Any" và đã có Gemini 3.1 Key,
+      // ngắt Web Speech để ngay sau khi Pet thưa xong sẽ thu câu lệnh bằng Gemini 3.1 Audio STT chuẩn xác cao!
+      if (!isElectron && (hasGemini31KeyRef.current || preferGemini31SttRef.current) && recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+      }
+
       if (!silentVoice) {
         playRetroTone('wake');
-        const wakeMsg = 'Hello đại ca! Em đây ạ, đại ca cần em làm gì nào?';
+        const curAddr = getActiveAddressing();
+        const wakeMsg = `Dạ ${curAddr.callName}, ${curAddr.selfName} đây ạ! ${capitalizeStart(curAddr.callName)} ra lệnh cho ${curAddr.selfName} nhé!`;
         onAction('WAVING', wakeMsg);
-        speakVietnamese('Hello đại ca, em đây ạ!');
+        speakVietnamese(`Dạ ${curAddr.callName}, ${curAddr.selfName} đây ạ!`);
       }
 
       if (awakeTimeoutRef.current) clearTimeout(awakeTimeoutRef.current);
@@ -1068,9 +1195,9 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         isAwakeRef.current = false;
         pendingPrefixRef.current = '';
         setLiveTranscript('');
-      }, 18000);
+      }, 20000);
     },
-    [onAction, speakVietnamese]
+    [isElectron, onAction, speakVietnamese]
   );
 
   // Execute parsed command (returns true if a known deterministic command matched, false otherwise)
@@ -1176,15 +1303,28 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         );
 
       if (isDirectHello) {
-        const helloMsg = `👋 Hello đại ca! Em là ${petName || 'Any'} đây ạ! Đại ca cần em giúp gì cứ nói em nghe nhé!`;
+        const helloMsg = `👋 Hello đại ca! Em là ${petName || 'Any'} đây ạ! Chúc đại ca một ngày làm việc thật hiệu quả nhé!`;
         onAction('WAVING', helloMsg);
         onSpeechBubble(helloMsg);
         confirmSuccess(
-          formatAddressing('Chào {call} (Hello)'),
-          'Hello đại ca! Em chào đại ca ạ! Đại ca cần em giúp gì cứ nói em nghe nhé!',
-          true
+          formatAddressing('Chào {call} (Hoàn tất đối thoại)'),
+          'Hello đại ca! Em chào đại ca ạ! Chúc đại ca làm việc thật vui vẻ nhé!',
+          false
         );
         return true;
+      }
+
+      // Lệnh khẩn cấp tắt chuông báo thức ưu tiên phản xạ ngay 0ms
+      if (['tắt chuông', 'dừng chuông', 'tắt báo thức', 'ngừng chuông'].includes(cleanedGreeting)) {
+        onStartTimer(0, false, 'STOP_ALARM');
+        onSpeechBubble('Em đã tắt nhạc chuông báo thức cho đại ca rồi ạ!');
+        confirmSuccess('Tắt chuông báo thức', 'Dạ, em đã tắt chuông báo thức cho đại ca rồi ạ!');
+        return true;
+      }
+
+      // CÂU LỆNH PHỨC TẠP / ĐA TÁC VỤ / LÊN LỊCH KÈM GHI CHÚ / TƯ DUY PHÂN TÍCH -> Chuyển thẳng cho Gemini 3.1 Pro Thinking!
+      if (isComplexVoiceCommand(cmd)) {
+        return false;
       }
 
       // =========================================================================
@@ -2298,7 +2438,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     ]
   );
 
-  // Send unrecognized natural language sentence to trained Backend AI (Completes 1 Task)
+  // Send natural language / complex multi-step command to Gemini 3.1+ Deep Reasoning Brain
   const executeAIFallback = useCallback(
     async (rawCommand: string, includeWakeGreeting = false) => {
       const cmd = rawCommand.toLowerCase().trim();
@@ -2322,64 +2462,157 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
       pendingPrefixRef.current = '';
       playRetroTone('success');
-      setLastExecuted(`AI xử lý: "${rawCommand}"`);
+      setLastExecuted(`Tư duy AI: "${rawCommand}"`);
       setIsAwake(false);
       isAwakeRef.current = false;
       if (awakeTimeoutRef.current) clearTimeout(awakeTimeoutRef.current);
 
-      onSpeechBubble('Em đang xử lý nhanh cho đại ca...');
+      setIsThinkingAI(true);
+      onSpeechBubble('🧠 Gemini 3.1 đang phân tích & xử lý yêu cầu của đại ca...');
       try {
-        const res = await api.chatWithAI(rawCommand, true);
+        const res = await api.chatWithAI(rawCommand, true, {
+          voiceReasoning: true,
+          clientLocalNow: new Date().toLocaleString('vi-VN', { hour12: false })
+        });
         const data = res.data;
         let isAlreadySpokenByAction = false;
 
-        if (data?.action) {
-          if (data.action.type === 'JOIN_HOT_ROOM') {
+        if (data?.modelUsed) setLastModelUsed(data.modelUsed);
+        setLastReasoning(data?.reasoning || null);
+        if (data?.reply) setLastAiReply(data.reply);
+
+        const actionList =
+          Array.isArray(data?.actions) && data.actions.length > 0
+            ? data.actions
+            : data?.action
+            ? [data.action]
+            : [];
+
+        const executedBadges: string[] = [];
+        const hasTimerActionInBatch = actionList.some(
+          (a: any) => a.type === 'SCHEDULE_COUNTDOWN_TO_TIME' || a.type === 'START_POMODORO' || a.type === 'CONTROL_TIMER'
+        );
+
+        for (const actionItem of actionList) {
+          if (actionItem.type === 'ADD_CALENDAR_TASK' && Array.isArray(actionItem.calendarTasks)) {
+            const added = appendCalendarTasksFromVoiceOrAI(actionItem.calendarTasks);
+            if (added.length > 0) {
+              executedBadges.push(`Ghi ${added.length} việc vào Lịch`);
+              if (!hasTimerActionInBatch) {
+                onNavigate('FOCUS', 'CALENDAR');
+              }
+            }
+          } else if (actionItem.type === 'SCHEDULE_COUNTDOWN_TO_TIME' && actionItem.alarmTime) {
+            const cleanTime = String(actionItem.alarmTime).trim();
+            const [hh, mm] = cleanTime.split(':').map(Number);
+            if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
+              const nowMs = Date.now();
+              let target: Date;
+              if (actionItem.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(actionItem.scheduledDate)) {
+                const [y, m, d] = actionItem.scheduledDate.split('-').map(Number);
+                target = new Date(y, (m || 1) - 1, d || 1, hh, mm, 0, 0);
+              } else {
+                target = new Date(nowMs);
+                target.setHours(hh, mm, 0, 0);
+              }
+              if (target.getTime() <= nowMs) {
+                target = new Date(nowMs);
+                target.setHours(hh, mm, 0, 0);
+                if (target.getTime() <= nowMs) target.setDate(target.getDate() + 1);
+              }
+              const exactSeconds = Math.max(1, Math.round((target.getTime() - nowMs) / 1000));
+              const mins = Math.max(1, Math.ceil(exactSeconds / 60));
+              const taskTitle = actionItem.taskTitle || `Hẹn lúc ${cleanTime}`;
+              const reminderNote = actionItem.noteText || taskTitle;
+              const effDate = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
+              onStartTimer(mins, true, 'START', cleanTime, reminderNote, {
+                exactSeconds,
+                targetTimestamp: target.getTime(),
+                noteText: reminderNote,
+                calendarTask: {
+                  taskTitle,
+                  scheduledTime: cleanTime,
+                  scheduledDate: effDate
+                }
+              });
+              executedBadges.push(`Hẹn đếm ngược tới ${cleanTime}`);
+            }
+          } else if (actionItem.type === 'START_POMODORO') {
+            const mins = actionItem.duration || 25;
+            onStartTimer(mins, true, 'START', undefined, actionItem.noteText, {
+              noteText: actionItem.noteText,
+              pomodoroMode: actionItem.pomodoroMode
+            });
+            executedBadges.push(`Pomodoro ${mins}p`);
+          } else if (actionItem.type === 'CONTROL_TIMER') {
+            const op = actionItem.timerOperation || 'STOP_ALARM';
+            onStartTimer(0, false, op, actionItem.alarmTime, actionItem.noteText);
+            executedBadges.push(`Điều khiển hẹn giờ (${op})`);
+          } else if (actionItem.type === 'JOIN_HOT_ROOM') {
             await onMembershipChange?.();
             onNavigate('GARDEN');
-          } else if (data.action.type === 'NAVIGATE_TAB' && data.action.tab) {
-            onNavigate(data.action.tab);
-          } else if (data.action.type === 'CHANGE_ROOM' && data.action.room) {
+            executedBadges.push('Vào phòng HOT');
+          } else if (actionItem.type === 'NAVIGATE_TAB' && actionItem.tab) {
+            onNavigate(actionItem.tab, actionItem.focusView);
+            executedBadges.push(`Mở ${actionItem.focusView === 'CALENDAR' ? 'Lịch làm việc' : actionItem.tab}`);
+          } else if (actionItem.type === 'CHANGE_ROOM' && actionItem.room) {
             onNavigate('PET');
-            onChangeRoom(data.action.room);
-          } else if (data.action.type === 'OPEN_MODAL' && data.action.modal) {
-            onOpenModal(data.action.modal);
-          } else if (data.action.type === 'STOP_MUSIC') {
+            onChangeRoom(actionItem.room);
+            executedBadges.push(`Đổi phòng ${actionItem.room}`);
+          } else if (actionItem.type === 'OPEN_MODAL' && actionItem.modal) {
+            onOpenModal(actionItem.modal);
+            executedBadges.push(`Mở ${actionItem.modal}`);
+          } else if (actionItem.type === 'STOP_MUSIC') {
             onStopMusic();
-          } else if (data.action.type === 'START_POMODORO') {
-            onStartTimer(data.action.duration || 25, true, 'START');
-          } else if (data.action.type === 'START_BREATHING') {
+            executedBadges.push('Tắt nhạc');
+          } else if (actionItem.type === 'START_BREATHING') {
             onOpenModal('BREATHING');
-          } else if (data.action.type === 'PLAY_MEDIA' && data.musicAction?.query) {
-            onPlayMusic(data.musicAction.query, true);
-            isAlreadySpokenByAction = true;
-          } else if (data.action.type === 'PET_ACTION' && data.action.petAction) {
+            executedBadges.push('Tập hít thở');
+          } else if (actionItem.type === 'PLAY_MEDIA') {
+            const mediaQuery = actionItem.query || data?.musicAction?.query || 'nhạc lofi chill học bài';
+            onPlayMusic(mediaQuery, true);
+            executedBadges.push(`Phát nhạc`);
+            if (actionList.length === 1) {
+              isAlreadySpokenByAction = true;
+            }
+          } else if (actionItem.type === 'PET_ACTION' && actionItem.petAction) {
             onNavigate('PET');
-            const act = data.action.petAction;
+            const act = actionItem.petAction;
             if (act === 'FEED' || act === 'EATING') {
               onFeed();
-              isAlreadySpokenByAction = true;
+              if (actionList.length === 1) isAlreadySpokenByAction = true;
             } else if (act === 'DRINK' || act === 'DRINKING') {
               onDrink();
-              isAlreadySpokenByAction = true;
+              if (actionList.length === 1) isAlreadySpokenByAction = true;
             } else if (act === 'STROKE' || act === 'PETTING') {
               onStroke();
-              isAlreadySpokenByAction = true;
+              if (actionList.length === 1) isAlreadySpokenByAction = true;
             } else if (act === 'LEVEL_UP' || act === 'EVOLVING') {
               onLevelUp();
-              isAlreadySpokenByAction = true;
+              if (actionList.length === 1) isAlreadySpokenByAction = true;
             } else {
               onAction(act as AnimationState, data.reply || 'Em thực hiện ngay đây đại ca!');
             }
+            executedBadges.push(`Pet: ${act}`);
           }
         }
 
+        if (executedBadges.length > 0) {
+          setLastExecuted(executedBadges.join(' • '));
+        }
+
         if (data?.reply) {
-          onSpeechBubble(data.reply);
-          if (!isAlreadySpokenByAction) {
+          const cleanReplyForSpeech = data.reply
+            .replace(/```[\s\S]*?```/g, '')
+            .replace(/[*#_`~>]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          onSpeechBubble(cleanReplyForSpeech.slice(0, 260));
+          if (!isAlreadySpokenByAction && cleanReplyForSpeech) {
+            const spokenSlice = cleanReplyForSpeech.slice(0, 320);
             const spokenReply = includeWakeGreeting
-              ? `${capitalizeStart(getActiveAddressing().selfName)} đây ${getActiveAddressing().callName}! ${data.reply.replace(/^(dạ\s*,?\s*|em đây đại ca[!,.]?\s*)/i, '')}`
-              : data.reply;
+              ? `${capitalizeStart(getActiveAddressing().selfName)} đây ${getActiveAddressing().callName}! ${spokenSlice.replace(/^(dạ\s*,?\s*|em đây đại ca[!,.]?\s*)/i, '')}`
+              : spokenSlice;
             speakVietnamese(spokenReply);
           }
         }
@@ -2387,6 +2620,8 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const fallbackMsg = 'Em đây đại ca, em luôn ở bên cổ vũ đại ca làm việc thật tốt nhé!';
         onSpeechBubble(fallbackMsg);
         speakVietnamese(fallbackMsg);
+      } finally {
+        setIsThinkingAI(false);
       }
     },
     [onNavigate, onChangeRoom, onStopMusic, onStartTimer, onOpenModal, onPlayMusic, onFeed, onDrink, onStroke, onLevelUp, onAction, onMembershipChange, onSpeechBubble, speakVietnamese]
@@ -2409,6 +2644,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   // Stop recording helper
   const stopRecording = useCallback(() => {
+    if (pttCheckIntervalRef.current) {
+      clearInterval(pttCheckIntervalRef.current);
+      pttCheckIntervalRef.current = null;
+    }
+    if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+      try {
+        pttAudioCtxRef.current.close();
+      } catch {}
+      pttAudioCtxRef.current = null;
+    }
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
@@ -2426,12 +2671,24 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     }
   }, []);
 
-  // Start recording voice via HTML5 MediaRecorder
+  // Start recording high-accuracy voice command via HTML5 MediaRecorder -> Gemini 3.1 Multimodal Audio STT
   const startRecording = useCallback(async () => {
     try {
       stopTtsSpeech();
       isAudioPlayingRef.current = false;
       isSpeakingRef.current = false;
+
+      // Tạm dừng mic nền khi đang thu câu lệnh trực tiếp bằng Mic Gemini 3.1 để tránh xung đột phần cứng
+      wasContinuousBeforePttRef.current = isContinuousModeRef.current;
+      if (isContinuousModeRef.current) {
+        stopVadListeningRef.current();
+        if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+        if (recognitionRef.current) {
+          try {
+            recognitionRef.current.abort();
+          } catch {}
+        }
+      }
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -2459,19 +2716,41 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         }
       };
 
+      const resumeContinuousIfNeeded = () => {
+        if (wasContinuousBeforePttRef.current && isContinuousModeRef.current) {
+          setTimeout(() => {
+            if (isContinuousModeRef.current && !isTtsSpeaking()) {
+              startContinuousListeningRef.current();
+            }
+          }, 500);
+        }
+      };
+
       recorder.onstop = async () => {
         // Stop all mic tracks immediately to release hardware
         stream.getTracks().forEach(track => track.stop());
+        if (pttCheckIntervalRef.current) {
+          clearInterval(pttCheckIntervalRef.current);
+          pttCheckIntervalRef.current = null;
+        }
+        if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+          try {
+            pttAudioCtxRef.current.close();
+          } catch {}
+          pttAudioCtxRef.current = null;
+        }
 
         const chunks = audioChunksRef.current;
         if (chunks.length === 0) {
           setRecorderState('IDLE');
+          resumeContinuousIfNeeded();
           return;
         }
 
         const audioBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (audioBlob.size < 800) {
           setRecorderState('IDLE');
+          resumeContinuousIfNeeded();
           return;
         }
 
@@ -2483,20 +2762,25 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               const base64Data = reader.result as string;
               const res = await api.transcribeAudio(base64Data, audioBlob.type);
               const transcript = (res.data?.transcript || '').trim();
+              if (res.data?.sttEngine) {
+                setLastSttEngine(res.data.sttEngine);
+              }
 
               if (!transcript) {
                 setRecorderState('IDLE');
-                propsRef.current.onSpeechBubble?.('Em chưa nghe rõ, đại ca bấm nói lại giúp em nha!');
+                propsRef.current.onSpeechBubble?.('Em chưa nghe rõ, đại ca bấm Mic nói lại giúp em nha!');
+                resumeContinuousIfNeeded();
                 return;
               }
 
               if (isPetSelfEcho(transcript)) {
                 console.log('🔇 [MediaRecorder STT] Dropped pet self-echo transcript:', transcript);
                 setRecorderState('IDLE');
+                resumeContinuousIfNeeded();
                 return;
               }
 
-              console.log('🎤 [MediaRecorder STT] Transcript:', transcript);
+              console.log('🎤 [Gemini 3.1 STT] Transcript:', transcript);
               setLiveTranscript(transcript);
 
               // Check if user spoke a wake word ("HEY ANY", "ANY", etc.)
@@ -2504,31 +2788,33 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
               const cmdToExecute = (wakeMatch ? wakeMatch.commandAfterWake : transcript).trim();
 
               if (isPetSelfEcho(cmdToExecute)) {
-                console.log('🔇 [MediaRecorder STT] Dropped pet self-echo command:', cmdToExecute);
                 setRecorderState('IDLE');
+                resumeContinuousIfNeeded();
                 return;
               }
 
               if (cmdToExecute.length >= 2) {
                 const matched = handlersRef.current.executeKnownCommand(cmdToExecute, Boolean(wakeMatch));
                 if (!matched) {
-                  void handlersRef.current.executeAIFallback(cmdToExecute, Boolean(wakeMatch));
+                  await handlersRef.current.executeAIFallback(cmdToExecute, Boolean(wakeMatch));
                 }
               } else if (wakeMatch) {
                 handlersRef.current.triggerWakeState(false);
               } else {
-                void handlersRef.current.executeAIFallback(transcript, false);
+                await handlersRef.current.executeAIFallback(transcript, false);
               }
             } catch (err: any) {
               console.warn('STT transcription error:', err);
-              propsRef.current.onSpeechBubble?.('Em chưa nhận diện được, đại ca bấm thử lại nha!');
+              propsRef.current.onSpeechBubble?.('Em chưa nhận diện được, đại ca kiểm tra khóa Gemini 3.1 hoặc bấm thử lại nha!');
             } finally {
               setRecorderState('IDLE');
+              resumeContinuousIfNeeded();
             }
           };
           reader.readAsDataURL(audioBlob);
         } catch {
           setRecorderState('IDLE');
+          resumeContinuousIfNeeded();
         }
       };
 
@@ -2536,13 +2822,15 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       setRecorderState('RECORDING');
       setRecordingSeconds(0);
       setIsPanelOpen(true);
+      setIsPanelMinimized(false);
       playRetroTone('wake');
 
-      // Fast silence auto-stop for Push-to-Talk: once user speaks and pauses for 480ms, stop immediately!
+      // Tự động kết thúc khi đại ca dứt câu trọn vẹn (nghỉ hơi 1.15 giây), không cắt ngang câu lệnh dài nhiều vế!
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const pttCtx = new AudioCtx();
+          pttAudioCtxRef.current = pttCtx;
           const src = pttCtx.createMediaStreamSource(stream);
           const analyser = pttCtx.createAnalyser();
           analyser.fftSize = 256;
@@ -2550,9 +2838,13 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           const buf = new Uint8Array(analyser.frequencyBinCount);
           let spoke = false;
           let silenceSince = 0;
-          const pttCheck = setInterval(() => {
+          if (pttCheckIntervalRef.current) clearInterval(pttCheckIntervalRef.current);
+          pttCheckIntervalRef.current = setInterval(() => {
             if (!mediaRecorderRef.current || mediaRecorderRef.current.state !== 'recording') {
-              clearInterval(pttCheck);
+              if (pttCheckIntervalRef.current) {
+                clearInterval(pttCheckIntervalRef.current);
+                pttCheckIntervalRef.current = null;
+              }
               try { pttCtx.close(); } catch {}
               return;
             }
@@ -2560,14 +2852,19 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             let sum = 0;
             for (let i = 0; i < buf.length; i++) sum += buf[i];
             const avg = sum / buf.length;
-            if (avg >= 14) {
+            setMicLevel(Math.min(100, Math.round(avg * 2.2)));
+            if (avg >= 12) {
               spoke = true;
               silenceSince = 0;
             } else if (spoke) {
               if (!silenceSince) silenceSince = Date.now();
-              else if (Date.now() - silenceSince >= 240) {
-                clearInterval(pttCheck);
+              else if (Date.now() - silenceSince >= 1150) {
+                if (pttCheckIntervalRef.current) {
+                  clearInterval(pttCheckIntervalRef.current);
+                  pttCheckIntervalRef.current = null;
+                }
                 try { pttCtx.close(); } catch {}
+                pttAudioCtxRef.current = null;
                 if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
                   try { mediaRecorderRef.current.stop(); } catch {}
                 }
@@ -2582,7 +2879,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         setRecordingSeconds(s => s + 1);
       }, 1000);
 
-      // Auto-stop after 3 seconds max (reduced from 5s for much faster response)
+      // Cho phép nói câu lệnh phức tạp tối đa 20 giây (có thể bấm Dừng sớm bất cứ lúc nào)
       if (maxRecordingTimerRef.current) clearTimeout(maxRecordingTimerRef.current);
       maxRecordingTimerRef.current = setTimeout(() => {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
@@ -2592,7 +2889,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             // Ignore
           }
         }
-      }, 3000);
+      }, 20000);
     } catch (err: any) {
       console.warn('Microphone permission error:', err);
       setRecorderState('IDLE');
@@ -2608,8 +2905,14 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     if (!isContinuousModeRef.current) return;
     if (isTtsSpeaking() || isAudioPlayingRef.current) return;
 
-    // Prevent Web Speech API from running simultaneously if VAD engine is active
-    if (useVadFallbackRef.current || isElectron) {
+    // Prevent Web Speech API from running simultaneously if Gemini 3.1 VAD engine is active
+    // Khi Pet vừa thưa lại sau "Hey Any" (isAwakeRef.current === true) và đã có khóa Gemini 3.1, tự động dùng Gemini 3.1 Audio VAD để nhận câu lệnh chuẩn xác cao!
+    if (
+      useVadFallbackRef.current ||
+      preferGemini31SttRef.current ||
+      isElectron ||
+      (isAwakeRef.current && hasGemini31KeyRef.current)
+    ) {
       void startVadListening();
       return;
     }
@@ -2629,7 +2932,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       recognition.lang = 'vi-VN';
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.maxAlternatives = 2;
+      recognition.maxAlternatives = 5;
 
       let interimFastTimer: ReturnType<typeof setTimeout> | null = null;
       let lastFastHandledPhrase = '';
@@ -2656,12 +2959,13 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
         if (wakeMatch) {
           if (cmd.length >= 2) {
-            if (isInterimCommit && isIncompleteCommandPrefix(cmd)) return;
+            // Không cắt sớm câu nói có kèm lệnh khi đang interim; đợi trọn câu mới xử lý và khép kín 1 lần đối thoại
+            if (isInterimCommit) return;
             const matched = handlersRef.current.executeKnownCommand(cmd, true);
             if (matched) {
               lastFastHandledPhrase = clean;
               lastFastHandledAt = now;
-            } else if (!isInterimCommit) {
+            } else {
               lastFastHandledPhrase = clean;
               lastFastHandledAt = now;
               void handlersRef.current.executeAIFallback(cmd, true);
@@ -2672,20 +2976,20 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             handlersRef.current.triggerWakeState(false);
           }
         } else if (isAwakeRef.current) {
-          if (cmd.length >= 2) {
-            if (isInterimCommit && isIncompleteCommandPrefix(cmd)) return;
+          // Bước 2: Pet đã thưa lại, nhận đúng 1 câu lệnh để thực hiện rồi kết thúc 1 lượt đối thoại
+          if (cmd.length >= 2 && !isInterimCommit) {
             const matched = handlersRef.current.executeKnownCommand(cmd, false);
             if (matched) {
               lastFastHandledPhrase = clean;
               lastFastHandledAt = now;
-            } else if (!isInterimCommit) {
+            } else {
               lastFastHandledPhrase = clean;
               lastFastHandledAt = now;
               void handlersRef.current.executeAIFallback(cmd, false);
             }
           }
-        } else if (cmd.length >= 2) {
-          if (isInterimCommit && isIncompleteCommandPrefix(cmd)) return;
+        } else if (/^(?:tắt chuông|dừng chuông|tắt báo thức|ngừng chuông)$/i.test(cmd)) {
+          // Khi chưa gọi "Hey Any", chỉ cho phép khẩu lệnh tắt chuông báo thức khẩn cấp, bỏ qua mọi tạp âm nền khác
           const matched = handlersRef.current.executeKnownCommand(cmd, false);
           if (matched) {
             lastFastHandledPhrase = clean;
@@ -2714,14 +3018,22 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const cleanFinal = finalTranscript.trim().toLowerCase();
         const cleanInterim = interimTranscript.trim().toLowerCase();
 
-        // Show live interim transcript immediately so user sees 0.1s feedback
+        // Show live interim transcript immediately; chỉ fast-commit cho từ đánh thức hoặc lệnh tắt khẩn cấp để không cắt ngang câu lệnh phức tạp!
         if (cleanInterim && !isPetSelfEcho(cleanInterim)) {
           setLiveTranscript(cleanInterim);
           if (interimFastTimer) clearTimeout(interimFastTimer);
-          // Fast-commit known commands / "hello" / wake words after just 280ms pause without waiting 2s for Chrome isFinal!
-          interimFastTimer = setTimeout(() => {
-            processRecognizedText(cleanInterim, true);
-          }, 280);
+          const interimWords = cleanInterim.split(/\s+/).filter(Boolean).length;
+          if (interimWords <= 3 && !isComplexVoiceCommand(cleanInterim)) {
+            const wakeCheck = findWakeWordInPhrase(cleanInterim);
+            const isPureWakeOrEmergency =
+              (wakeCheck && !wakeCheck.commandAfterWake.trim()) ||
+              /^(?:tắt chuông|dừng chuông|tắt báo thức|tắt nhạc|dừng nhạc)$/i.test(cleanInterim);
+            if (isPureWakeOrEmergency) {
+              interimFastTimer = setTimeout(() => {
+                processRecognizedText(cleanInterim, true);
+              }, 320);
+            }
+          }
         }
 
         if (!cleanFinal) return;
@@ -2741,6 +3053,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           console.log('🔄 Web Speech API network error -> switching permanently to VAD engine');
           useVadFallbackRef.current = true;
           if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
           if (recognitionRef.current) {
             try { recognitionRef.current.abort(); } catch {}
             recognitionRef.current = null;
@@ -2763,6 +3085,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         if (useVadFallbackRef.current) return;
         if (isContinuousModeRef.current && !isTtsSpeaking() && !isAudioPlayingRef.current) {
           if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
           restartTimerRef.current = setTimeout(() => {
             safeStartRecognitionRef.current();
           }, 350);
@@ -2778,6 +3110,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     } catch (err: any) {
       if (err?.name !== 'InvalidStateError') {
         if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
         restartTimerRef.current = setTimeout(() => {
           if (isContinuousModeRef.current && !useVadFallbackRef.current && !isTtsSpeaking() && !isAudioPlayingRef.current) {
             safeStartRecognitionRef.current();
@@ -2890,6 +3232,9 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 const base64Data = reader.result as string;
                 const res = await api.transcribeAudio(base64Data, audioBlob.type);
                 const transcript = (res.data?.transcript || '').trim();
+                if (res.data?.sttEngine) {
+                  setLastSttEngine(res.data.sttEngine);
+                }
 
                 if (!transcript || isPetSelfEcho(transcript)) {
                   setRecorderState('IDLE');
@@ -2913,7 +3258,10 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                   if (cmdToExecute.length >= 2) {
                     const matched = handlersRef.current.executeKnownCommand(cmdToExecute, true);
                     if (!matched) {
-                      void handlersRef.current.executeAIFallback(cmdToExecute, true);
+                      await handlersRef.current.executeAIFallback(cmdToExecute, true);
+                    }
+                    if (!isElectron && !useVadFallbackRef.current && !preferGemini31SttRef.current) {
+                      stopVadListeningRef.current();
                     }
                   } else {
                     handlersRef.current.triggerWakeState(false);
@@ -2922,11 +3270,14 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                   if (cmdToExecute.length >= 2) {
                     const matched = handlersRef.current.executeKnownCommand(cmdToExecute, false);
                     if (!matched) {
-                      void handlersRef.current.executeAIFallback(cmdToExecute, false);
+                      await handlersRef.current.executeAIFallback(cmdToExecute, false);
+                    }
+                    // Kết thúc 1 lượt đối thoại: trả lại chế độ chờ từ gọi "Hey Any" kế tiếp
+                    if (!isElectron && !useVadFallbackRef.current && !preferGemini31SttRef.current) {
+                      stopVadListeningRef.current();
                     }
                   }
-                } else if (cmdToExecute.length >= 2) {
-                  // When not awake and no wake word was spoken, only run deterministic commands
+                } else if (/^(?:tắt chuông|dừng chuông|tắt báo thức|ngừng chuông)$/i.test(cmdToExecute)) {
                   handlersRef.current.executeKnownCommand(cmdToExecute, false);
                 }
               } catch (err) {
@@ -3002,9 +3353,11 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           }
         } else {
           if (isVadSpeakingRef.current && !vadSilenceTimerRef.current) {
+            // Khi đang ở Bước 2 nhận lệnh sau "Hey Any", chờ 1.15s để người dùng nói trọn câu lệnh phức tạp nhiều vế
+            const silenceWaitMs = isAwakeRef.current ? 1150 : 680;
             vadSilenceTimerRef.current = setTimeout(() => {
               finishVadRecording();
-            }, 480);
+            }, silenceWaitMs);
           }
         }
       }, 45);
@@ -3025,7 +3378,12 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       instanceId: instanceIdRef.current
     });
 
-    if (isElectron || useVadFallbackRef.current) {
+    if (
+      isElectron ||
+      useVadFallbackRef.current ||
+      preferGemini31SttRef.current ||
+      (isAwakeRef.current && hasGemini31KeyRef.current)
+    ) {
       void startVadListening();
     } else {
       safeStartRecognition();
@@ -3077,6 +3435,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         setIsListeningActive(false);
         stopVadListeningRef.current();
         if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
         if (recognitionRef.current) {
           try { recognitionRef.current.abort(); } catch {}
         }
@@ -3084,44 +3452,85 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     }
   }, [autoListen]);
 
-  const toggleContinuousMode = useCallback(() => {
+  const disableVoiceMode = useCallback(() => {
     stopTtsSpeech();
-    if (isContinuousMode) {
-      setIsContinuousMode(false);
-      isContinuousModeRef.current = false;
-      setIsListeningActive(false);
-      setIsAwake(false);
-      isAwakeRef.current = false;
-      stopVadListening();
-      if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {}
+    stopRecording();
+    setIsContinuousMode(false);
+    isContinuousModeRef.current = false;
+    setIsListeningActive(false);
+    setIsAwake(false);
+    isAwakeRef.current = false;
+    stopVadListening();
+    if (awakeTimeoutRef.current) clearTimeout(awakeTimeoutRef.current);
+    if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {}
+    }
+    playRetroTone('sleep');
+    propsRef.current.onSpeechBubble?.('🔇 Đã tắt chế độ giao tiếp Voice!');
+  }, [stopRecording, stopVadListening]);
+
+  // Xác nhận xin quyền Micro & Bật Voice chính thức sau khi người dùng đồng ý trên hộp thoại thông báo
+  const confirmGrantMicAndEnableVoice = useCallback(async () => {
+    if (requestingMicPermission) return;
+    setRequestingMicPermission(true);
+    setPermissionError(null);
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Thiết bị hoặc trình duyệt không hỗ trợ thu âm Micro.');
       }
-      playRetroTone('sleep');
-      propsRef.current.onSpeechBubble?.('Đã tắt chế độ luôn lắng nghe!');
-    } else {
+      const probeStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+      // Giải phóng luồng kiểm tra quyền ngay để bộ lắng nghe chính sử dụng
+      probeStream.getTracks().forEach(track => track.stop());
+
+      setShowPermissionPrompt(false);
       activeMicInstanceId = instanceIdRef.current;
       try {
         voiceSyncChannel?.postMessage({ type: 'CLAIM_MIC', instanceId: instanceIdRef.current });
       } catch {}
+
+      setIsAwake(false);
+      isAwakeRef.current = false;
+      setLiveTranscript('');
       setIsContinuousMode(true);
       isContinuousModeRef.current = true;
       setIsPanelOpen(true);
+      setIsPanelMinimized(false);
       playRetroTone('wake');
       startContinuousListening();
-      propsRef.current.onSpeechBubble?.(`🟢 Chế độ luôn lắng nghe đã BẬT! ${capitalizeStart(getActiveAddressing().callName)} gọi "Hey Any" để ${getActiveAddressing().selfName} thưa "${capitalizeStart(getActiveAddressing().selfName)} đây ${getActiveAddressing().callName}" nhé!`);
-    }
-  }, [isContinuousMode, startContinuousListening, stopVadListening]);
 
-  const toggleRecording = useCallback(() => {
-    if (recorderState === 'RECORDING') {
-      stopRecording();
-    } else if (recorderState === 'IDLE') {
-      void startRecording();
+      const curAddr = getActiveAddressing();
+      propsRef.current.onSpeechBubble?.(
+        `🎙️ Đã cấp quyền Micro & Bật Voice! ${capitalizeStart(curAddr.callName)} hãy gọi "Hey Any" để ${curAddr.selfName} thưa lại rồi ra lệnh nhé!`
+      );
+    } catch {
+      const errMsg = isElectron
+        ? 'Chưa được cấp quyền Micro! Đại ca vui lòng bật quyền Microphone trong Windows Settings > Privacy > Microphone rồi thử lại nhé.'
+        : 'Trình duyệt đang chặn quyền Micro! Đại ca hãy bấm biểu tượng ổ khóa trên thanh địa chỉ, chọn "Cho phép (Allow) Micro" rồi bấm lại nút bên dưới nhé.';
+      setPermissionError(errMsg);
+      propsRef.current.onSpeechBubble?.(`⚠️ ${errMsg}`);
+    } finally {
+      setRequestingMicPermission(false);
     }
-  }, [recorderState, startRecording, stopRecording]);
+  }, [isElectron, requestingMicPermission, startContinuousListening]);
+
+  const toggleContinuousMode = useCallback(() => {
+    if (isContinuousMode) {
+      disableVoiceMode();
+    } else {
+      // Bật Voice lên thì hiện thông báo rõ ràng yêu cầu người dùng cấp quyền Micro
+      setPermissionError(null);
+      setShowPermissionPrompt(true);
+    }
+  }, [disableVoiceMode, isContinuousMode]);
 
   useEffect(() => {
     return () => {
@@ -3129,6 +3538,16 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       if (maxRecordingTimerRef.current) clearTimeout(maxRecordingTimerRef.current);
       if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      if (pttCheckIntervalRef.current) {
+        clearInterval(pttCheckIntervalRef.current);
+        pttCheckIntervalRef.current = null;
+      }
+      if (pttAudioCtxRef.current && pttAudioCtxRef.current.state !== 'closed') {
+        try {
+          pttAudioCtxRef.current.close();
+        } catch {}
+        pttAudioCtxRef.current = null;
+      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
         try {
           mediaRecorderRef.current.stop();
@@ -3146,39 +3565,157 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
   return (
     <>
-      {/* TOP BAR VOICE ASSISTANT TRIGGER BUTTON */}
+      {/* SINGLE UNIFIED TOP BAR VOICE BUTTON ("Bật Voice") */}
       {!embedded && (
-      <div className="flex items-center gap-1.5">
-        {/* Continuous Hands-Free Mode Toggle Button */}
-        <button
-          type="button"
-          onClick={toggleContinuousMode}
-          title={
-            isContinuousMode
-              ? `Chế độ luôn lắng nghe đang BẬT. Gọi "Hey Any" để bé thưa "${capitalizeStart(addressing.selfName)} đây ${addressing.callName}" rồi nói lệnh!`
-              : `Bật chế độ Luôn Lắng Nghe (Rảnh tay 100% — Gọi "Hey Any" là pet thưa "${capitalizeStart(addressing.selfName)} đây ${addressing.callName}")`
-          }
-          className={`h-8 px-2.5 rounded-md text-xs font-black border-2 border-slate-950 shadow-[0_2px_0_#000] active:translate-y-[2px] active:shadow-none transition flex items-center gap-1.5 ${
-            isAwake
-              ? 'bg-amber-400 text-slate-950 animate-bounce'
-              : isContinuousMode
-              ? 'bg-emerald-400 text-slate-950 animate-pulse'
-              : 'bg-[#2d364c] hover:bg-[#424f6d] text-emerald-400'
-          }`}
-        >
-          <Radio size={14} className={isContinuousMode ? 'animate-spin' : ''} />
-          <span>
-            {isAwake
-              ? `${capitalizeStart(addressing.selfName)} đây ${addressing.callName}! (Nói lệnh...)`
-              : isContinuousMode
-              ? 'Đang nghe ("Hey Any")...'
-              : 'Luôn nghe: BẬT'}
-          </span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={toggleContinuousMode}
+            title={
+              isContinuousMode
+                ? `Voice đang BẬT — Gọi "Hey Any" -> Bé thưa lại -> Ra lệnh để hoàn tất 1 lần đối thoại (Nhấn để Tắt Voice)`
+                : 'Bật giao tiếp giọng nói (Sẽ thông báo yêu cầu quyền Micro — Gọi "Hey Any" để đối thoại với Gemini 3.1)'
+            }
+            className={`h-8 px-3 rounded-md text-xs font-black border-2 border-slate-950 shadow-[0_2px_0_#000] active:translate-y-[2px] active:shadow-none transition flex items-center gap-1.5 cursor-pointer ${
+              recorderState === 'TRANSCRIBING' || isThinkingAI
+                ? 'bg-amber-300 text-slate-950'
+                : isAwake
+                ? 'bg-amber-400 text-slate-950 animate-bounce'
+                : isContinuousMode
+                ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                : 'bg-[#2d364c] hover:bg-[#424f6d] text-amber-300'
+            }`}
+          >
+            {recorderState === 'TRANSCRIBING' || isThinkingAI ? (
+              <>
+                <Loader2 size={13} className="animate-spin" />
+                <span>Đang xử lý lệnh...</span>
+              </>
+            ) : isAwake ? (
+              <>
+                <Mic size={13} className="animate-pulse" />
+                <span>{capitalizeStart(addressing.selfName)} đây! (Mời nói lệnh...)</span>
+              </>
+            ) : isContinuousMode ? (
+              <>
+                <Radio size={13} className="animate-spin" />
+                <span>Voice: BẬT ("Hey Any")</span>
+              </>
+            ) : (
+              <>
+                <MicOff size={13} className="text-amber-300" />
+                <span>Bật Voice</span>
+              </>
+            )}
+          </button>
 
-
-      </div>
+          {isContinuousMode && !isPanelOpen && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsPanelOpen(true);
+                setIsPanelMinimized(false);
+              }}
+              title="Mở bảng trạng thái hội thoại Voice"
+              className="h-8 px-2 rounded-md text-xs font-black bg-[#2d364c] hover:bg-[#424f6d] text-amber-300 border-2 border-slate-950 shadow-[0_2px_0_#000] transition"
+            >
+              <ChevronUp size={13} />
+            </button>
+          )}
+        </div>
       )}
+
+      {/* MICROPHONE PERMISSION NOTIFICATION DIALOG WHEN TURNING VOICE ON */}
+      {showPermissionPrompt &&
+        !embedded &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Thông báo yêu cầu quyền Micro"
+            className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs select-none"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-[#fffcf7] text-slate-900 border-3 border-slate-950 shadow-[6px_6px_0_#0f172a] overflow-hidden">
+              <div className="bg-[#23293a] text-white px-4 py-3.5 border-b-2 border-slate-950 flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 border-2 border-slate-950 flex items-center justify-center shrink-0">
+                  <Mic size={18} />
+                </div>
+                <div>
+                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                    Yêu cầu cấp quyền thiết bị
+                  </div>
+                  <h3 className="text-sm sm:text-base font-black leading-tight">
+                    Cho phép sử dụng Micro để Bật Voice
+                  </h3>
+                </div>
+              </div>
+
+              <div className="p-4 space-y-3 text-xs">
+                <p className="font-semibold text-slate-700 leading-relaxed">
+                  Để giao tiếp bằng giọng nói với thú cưng qua bộ nhận diện & tư duy <strong>Gemini 3.1</strong>, hệ thống cần quyền truy cập <strong>Micro</strong> của {addressing.callName}.
+                </p>
+
+                <div className="rounded-xl bg-amber-50 border-2 border-slate-900 p-3 space-y-1.5 shadow-[2px_2px_0_#0f172a]">
+                  <div className="font-black text-slate-900 flex items-center gap-1.5">
+                    <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
+                    <span>Quy trình hoàn thiện 1 lần đối thoại:</span>
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1 text-[11px] font-semibold text-slate-700">
+                    <li>
+                      Gọi <strong>"Hey Any"</strong> &rarr; Bé phản hồi <em>"Dạ {addressing.callName}, {addressing.selfName} đây ạ!"</em>.
+                    </li>
+                    <li>
+                      {capitalizeStart(addressing.callName)} nói câu lệnh (đơn giản hoặc phức tạp nhiều bước).
+                    </li>
+                    <li>
+                      Bé thực hiện & trả lời xong &rarr; <strong>Hoàn tất 1 lần đối thoại</strong> (tự chờ lần gọi <em>"Hey Any"</em> tiếp theo).
+                    </li>
+                  </ol>
+                </div>
+
+                {permissionError && (
+                  <div className="rounded-xl bg-rose-50 border-2 border-rose-500 p-2.5 text-[11px] font-bold text-rose-800">
+                    ⚠️ {permissionError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={requestingMicPermission}
+                    onClick={() => {
+                      setShowPermissionPrompt(false);
+                      setPermissionError(null);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-xs border-2 border-slate-900 transition"
+                  >
+                    Để sau
+                  </button>
+                  <button
+                    type="button"
+                    disabled={requestingMicPermission}
+                    onClick={() => void confirmGrantMicAndEnableVoice()}
+                    className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-xs border-2 border-slate-900 shadow-[0_3px_0_#0f172a] active:translate-y-[1px] active:shadow-none transition inline-flex items-center gap-1.5"
+                  >
+                    {requestingMicPermission ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>Đang xin quyền Micro...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Mic size={14} />
+                        <span>Cho phép Micro & Bật Voice</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* FLOATING VOICE ASSISTANT HUD PANEL (Visible when Voice Mode is Active or Embedded) */}
       {(embedded || isPanelOpen) && (
@@ -3250,14 +3787,12 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      stopRecording();
-                      if (isContinuousMode) toggleContinuousMode();
                       setIsPanelOpen(false);
                     }}
-                    title="Đóng bảng trợ lý"
+                    title="Ẩn bảng trạng thái (Voice vẫn giữ trạng thái hiện tại trên thanh trên)"
                     className="px-2 py-0.5 ml-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-[10px] font-black border border-slate-950"
                   >
-                    Đóng
+                    Ẩn
                   </button>
                 </>
               )}
@@ -3265,20 +3800,128 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           </div>
 
           {(embedded || !isPanelMinimized) && (
-            <div className={embedded ? 'flex-1 overflow-y-auto p-3 space-y-2.5' : 'p-3.5 space-y-3'}>
-              {/* Continuous Hands-Free Switch Card */}
+            <div className={embedded ? 'flex-1 overflow-y-auto p-3 space-y-2.5' : 'p-3.5 space-y-3 max-h-[80vh] overflow-y-auto'}>
+              {/* Gemini 3.1+ Model & High-Accuracy Audio Engine Card */}
+              <div className="p-2.5 bg-[#1a1e29] border-2 border-slate-800 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Brain size={14} className="text-amber-400 shrink-0" />
+                    <span className="text-[11px] font-black text-amber-300 truncate">
+                      {hasGemini31Key ? `Gemini 3.1 (${activeGeminiModelName})` : 'Chế độ Tư Duy Sâu (Gemini 3.1 Ready)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiKeyBox(prev => !prev)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black border flex items-center gap-1 shrink-0 transition ${
+                      hasGemini31Key
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+                        : 'bg-amber-400 text-slate-950 border-slate-950 hover:bg-amber-300'
+                    }`}
+                  >
+                    <KeyRound size={11} />
+                    <span>{hasGemini31Key ? 'Đã kết nối 3.1' : 'Gắn khóa 3.1'}</span>
+                  </button>
+                </div>
+
+                {!isElectron && (
+                  <label className="flex items-center justify-between gap-2 text-[10px] text-slate-300 cursor-pointer pt-1 border-t border-slate-800/80">
+                    <span className="font-semibold">
+                      Ưu tiên nhận diện âm thanh bằng <strong>Gemini 3.1 Audio STT</strong> (chính xác cao):
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={preferGemini31Stt}
+                      onChange={e => {
+                        const checked = e.target.checked;
+                        setPreferGemini31Stt(checked);
+                        preferGemini31SttRef.current = checked;
+                        if (isContinuousModeRef.current) {
+                          stopVadListening();
+                          if (recognitionRef.current) {
+                            try { recognitionRef.current.abort(); } catch {}
+                          }
+                          setTimeout(() => startContinuousListeningRef.current(), 250);
+                        }
+                      }}
+                      className="accent-amber-400 w-3.5 h-3.5"
+                    />
+                  </label>
+                )}
+
+                {showGeminiKeyBox && (
+                  <form onSubmit={handleSaveGemini31Key} className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                    <div className="text-[10px] text-slate-300 leading-snug">
+                      Dán khóa <strong>Google AI Studio (`AIza...`)</strong> để kích hoạt trực tiếp <strong>`gemini-3.1-pro-preview` (Thinking HIGH)</strong> cho cả nhận diện giọng nói và tư duy câu lệnh phức tạp:
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="password"
+                        value={geminiKeyInput}
+                        onChange={e => setGeminiKeyInput(e.target.value)}
+                        placeholder={hasGemini31Key ? 'Nhập khóa mới nếu muốn đổi...' : 'AIzaSy...'}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!geminiKeyInput.trim() || savingGeminiKey}
+                        className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-black text-[10px] border border-slate-950 inline-flex items-center gap-1"
+                      >
+                        <Check size={11} /> Lưu
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Embedded Permission Prompt (for Desktop Pet panel when turning Voice ON) */}
+              {embedded && showPermissionPrompt && !isContinuousMode && (
+                <div className="p-3 rounded-xl bg-amber-950/80 border-2 border-amber-400 text-amber-100 space-y-2 text-xs">
+                  <div className="font-black text-amber-300 flex items-center gap-1.5">
+                    <ShieldCheck size={14} />
+                    <span>Yêu cầu cấp quyền Micro để Bật Voice</span>
+                  </div>
+                  <p className="text-[11px] text-amber-100/90 leading-snug">
+                    Cho phép ứng dụng dùng Micro để nghe từ gọi <strong>"Hey Any"</strong> &rarr; Pet thưa lại &rarr; Nhận câu lệnh Gemini 3.1 và hoàn tất 1 lần đối thoại.
+                  </p>
+                  {permissionError && (
+                    <div className="p-2 rounded bg-rose-950/90 border border-rose-400 text-[11px] text-rose-200 font-bold">
+                      ⚠️ {permissionError}
+                    </div>
+                  )}
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowPermissionPrompt(false)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-bold"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      disabled={requestingMicPermission}
+                      onClick={() => void confirmGrantMicAndEnableVoice()}
+                      className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-black border border-slate-950"
+                    >
+                      {requestingMicPermission ? 'Đang xin quyền...' : 'Cho phép & Bật Voice'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Unified Single Voice Toggle Card inside HUD */}
               <div className="flex items-center justify-between p-3 bg-[#1a1e29] border-2 border-slate-800 rounded-xl">
                 <div className="flex flex-col pr-2">
                   <span className="text-xs font-black text-amber-300 flex items-center gap-1.5">
-                    <Radio size={14} className={isContinuousMode ? 'text-emerald-400 animate-spin' : 'text-slate-400'} />
-                    Chế độ Giao Tiếp Thông Minh ("Hey Any")
+                    <Mic size={14} className={isContinuousMode ? 'text-emerald-400 animate-pulse' : 'text-slate-400'} />
+                    Giao Tiếp Voice Gemini 3.1 ("Hey Any")
                   </span>
                   <span className="text-[11px] text-slate-400 leading-snug">
                     {isAwake
-                      ? `🟡 Đã nghe "Hey Any" — ${capitalizeStart(addressing.selfName)} đây ${addressing.callName}! ${capitalizeStart(addressing.callName)} nói yêu cầu để hoàn tất 1 task nhé!`
+                      ? `🟡 Bước 2/2: ${capitalizeStart(addressing.selfName)} đã thưa — Mời ${addressing.callName} nói câu lệnh để hoàn tất lượt đối thoại!`
                       : isContinuousMode
-                      ? `🟢 Đang mở mic. Gọi "Hey Any" -> Bé thưa "${capitalizeStart(addressing.selfName)} đây ${addressing.callName}" -> Nói yêu cầu là xong 1 task!`
-                      : 'Bật để gọi "Hey Any" rảnh tay mọi lúc, không cần bấm nút mỗi lần.'}
+                      ? `🟢 Bước 1/2: Đang chờ gọi "Hey Any" -> Bé thưa lại -> Ra lệnh -> Kết thúc 1 lần đối thoại.`
+                      : 'Bấm "BẬT VOICE" để cấp quyền Micro và bắt đầu gọi "Hey Any".'}
                   </span>
                 </div>
                 <button
@@ -3290,7 +3933,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                       : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                   }`}
                 >
-                  {isContinuousMode ? 'TẮT ĐI' : 'BẬT NGAY'}
+                  {isContinuousMode ? 'TẮT VOICE' : 'BẬT VOICE'}
                 </button>
               </div>
 
@@ -3367,37 +4010,75 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 )}
               </div>
 
-              {/* Last Executed Command Badge */}
+              {/* Last Executed Command & Gemini 3.1 Reasoning Trace */}
               {lastExecuted && (
-                <div className="flex items-center justify-between px-3 py-1.5 bg-emerald-950/70 border border-emerald-500/40 rounded-lg text-[11px]">
-                  <span className="text-emerald-300 font-bold flex items-center gap-1.5">
-                    <Sparkles size={12} />
-                    Xong 1 task:
-                  </span>
-                  <span className="font-black text-white truncate max-w-[200px]">{lastExecuted}</span>
+                <div className="px-3 py-2 bg-emerald-950/70 border border-emerald-500/40 rounded-lg text-[11px] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-emerald-300 font-bold flex items-center gap-1.5 shrink-0">
+                      <Sparkles size={12} />
+                      Đã thực thi:
+                    </span>
+                    <span className="font-black text-white truncate">{lastExecuted}</span>
+                  </div>
+                  {(lastModelUsed || lastSttEngine) && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-300">
+                      {lastModelUsed && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-bold">
+                          🧠 {lastModelUsed}
+                        </span>
+                      )}
+                      {lastSttEngine && lastSttEngine !== 'none' && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-sky-300 font-bold">
+                          🎙️ STT: {lastSttEngine}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {lastReasoning && (
+                    <div className="pt-1 border-t border-emerald-500/20">
+                      <button
+                        type="button"
+                        onClick={() => setShowReasoningTrace(prev => !prev)}
+                        className="text-[10px] font-black text-amber-300 hover:underline flex items-center gap-1"
+                      >
+                        <Brain size={11} />
+                        <span>{showReasoningTrace ? 'Ẩn luồng tư duy Gemini 3.1' : 'Xem luồng tư duy Gemini 3.1'}</span>
+                      </button>
+                      {showReasoningTrace && (
+                        <pre className="mt-1 p-2 rounded bg-slate-950/80 border border-slate-800 text-[10px] text-slate-300 whitespace-pre-wrap font-sans max-h-32 overflow-y-auto leading-relaxed">
+                          {lastReasoning}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                  {lastAiReply && (
+                    <div className="text-[11px] text-slate-100 bg-slate-900/70 rounded p-2 leading-relaxed max-h-28 overflow-y-auto">
+                      {lastAiReply}
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* Quick Command Guide Cheat-Sheet */}
               {showCommandGuide && (
-                <div className="bg-[#1a1e29] border-2 border-slate-800 rounded-xl p-2.5 text-[11px] space-y-1.5 max-h-48 overflow-y-auto">
+                <div className="bg-[#1a1e29] border-2 border-slate-800 rounded-xl p-2.5 text-[11px] space-y-1.5 max-h-52 overflow-y-auto">
                   <div className="font-black text-amber-300 uppercase tracking-wider text-[10px]">
-                    Quy trình 1 Task ("Hello" &rarr; "Hello {addressing.callName}" &rarr; Yêu cầu):
+                    Mẫu Câu Lệnh Phức Tạp & Tư Duy Đa Tác Vụ (Gemini 3.1 Pro):
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-amber-300">• Bước 1 (Gọi tên):</strong> Nói <em>"Hello"</em> (hoặc <em>"Hey Any"</em>, <em>"Any ơi"</em>) &rarr; Bé đáp <strong>"Hello {addressing.callName}"</strong>.
+                    <strong className="text-amber-300">• Lên lịch + Hẹn giờ + Ghi chú:</strong>{' '}
+                    <em>"Ghi vào lịch hôm nay 12 giờ trưa đi ngủ với ghi chú phải đi ngủ đúng giờ, rồi chạy hẹn giờ đếm ngược tới 12 giờ luôn nhé"</em>
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-amber-300">• Bước 2 (Nói yêu cầu):</strong> Nói 1 câu lệnh hoặc trò chuyện bất kỳ &rarr; Bé thực hiện ngay và hoàn tất 1 task!
+                    <strong className="text-amber-300">• Kết hợp Tập trung + Nhạc:</strong>{' '}
+                    <em>"Bật Pomodoro 45 phút chế độ nghiêm túc với lời nhắc nộp báo cáo đồng thời mở nhạc Lofi nhẹ nhàng"</em>
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-white">• Giao tiếp thông minh:</strong> "Chào buổi sáng", "Đáng yêu quá", "Đau lưng quá", "Hôm nay ăn gì", "Thời tiết thế nào", "Cấp mấy rồi", "Kể chuyện cười", "Hát một bài".
+                    <strong className="text-amber-300">• Tư duy chia lịch trình:</strong>{' '}
+                    <em>"Phân tích giúp tôi cách chia thời gian từ 14 giờ đến 17 giờ chiều nay để ôn tập 2 môn và ghi các mốc đó vào lịch làm việc"</em>
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-white">• Chăm sóc Pet & Phòng:</strong> "Cho pet ăn", "Cho uống nước", "Vuốt ve", "Thăng cấp", "Nhảy múa đi", "Đi ngủ thôi", "Vào quán cafe", "Ra biển".
-                  </div>
-                  <div className="text-slate-300">
-                    <strong className="text-white">• Âm nhạc & Hẹn giờ:</strong> "Bật nhạc Lofi", "Phát playlist yêu thích", "Đổi bài khác", "Tắt nhạc", "Hẹn giờ 15 phút", "Tắt chuông".
+                    <strong className="text-white">• Khẩu lệnh nhanh 0ms:</strong> "Cho pet ăn", "Cho uống nước", "Bật nhạc Lofi", "Tắt nhạc", "Tắt chuông", "Vào phòng chủ đề làm việc".
                   </div>
                 </div>
               )}

@@ -154,7 +154,10 @@ export class SpriteForgeService {
     if (geminiKey) {
       try {
         const ai = new GoogleGenAI({ apiKey: geminiKey });
-        const modelName = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+        const modelName =
+          process.env.GEMINI_MODEL && !/gemini-3\.[58]/i.test(process.env.GEMINI_MODEL)
+            ? process.env.GEMINI_MODEL
+            : 'gemini-3.1-flash-lite-preview';
         const aiPrompt = `You are a 2D pixel art character designer. Analyze this user prompt: "${prompt}". Identify the animal species (e.g. husky, penguin, cat, corgi, rabbit, sheep, panda, dragon, fox, hamster, duck, pig, pigeon), accessories, and color palette. Reply with a short English description like "husky, grey fur, blue eyes".`;
         const aiRes = await ai.models.generateContent({
           model: modelName,

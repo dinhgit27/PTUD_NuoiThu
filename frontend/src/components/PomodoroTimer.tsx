@@ -27,8 +27,16 @@ import {
   Zap
 } from 'lucide-react';
 import { api } from '../services/api';
+import { PomodoroClock } from './PomodoroClock';
 import { AnimationState } from '../types';
 import { formatAddressing, formatTextForTts, getActiveAddressing, isSoundAllowed } from '../utils/petAddressing';
+
+export interface ScheduledCalendarTaskMeta {
+  taskId?: string;
+  taskTitle: string;
+  scheduledTime?: string; // "HH:MM" (24h, VD: "12:00")
+  scheduledDate?: string; // "YYYY-MM-DD"
+}
 
 export interface TimerRequest {
   minutes: number;
@@ -36,6 +44,14 @@ export interface TimerRequest {
   action?: 'START' | 'PAUSE' | 'RESUME' | 'RESET' | 'STOP_ALARM' | 'SET_CLOCK_ALARM';
   alarmTime?: string; // "HH:MM" in 24-hour format, e.g. "15:00"
   alarmLabel?: string;
+  /** Tổng số giây chính xác tính từ hiện tại tới mốc thời gian cài nhắc. */
+  exactSeconds?: number;
+  /** Timestamp đích chính xác (ms) để chạm 00:00 đúng mốc giờ hẹn. */
+  targetTimestamp?: number;
+  /** Lời nhắc viết theo ghi chú của công việc. */
+  noteText?: string;
+  /** Thông tin công việc từ Lịch làm việc để hiển thị đồng bộ trên màn hình Hẹn giờ. */
+  calendarTask?: ScheduledCalendarTaskMeta;
   requestId: number;
 }
 
@@ -47,6 +63,8 @@ interface SavedPomodoroState {
   secondsLeft: number;
   isRunning: boolean;
   endTimestamp: number | null;
+  alarmNote?: string;
+  scheduledTask?: ScheduledCalendarTaskMeta | null;
 }
 
 function loadSavedPomodoroState(): SavedPomodoroState {
@@ -54,8 +72,12 @@ function loadSavedPomodoroState(): SavedPomodoroState {
     const raw = localStorage.getItem('officepet_pomodoro_state');
     if (raw) {
       const parsed = JSON.parse(raw) as SavedPomodoroState;
-      const targetMinutes = Math.max(1, Math.min(180, Number(parsed.targetMinutes) || 25));
+      const targetMinutes = Math.max(1, Math.min(10080, Number(parsed.targetMinutes) || 25));
       const totalInitialSeconds = Math.max(1, Number(parsed.totalInitialSeconds) || targetMinutes * 60);
+      const savedNote = typeof parsed.alarmNote === 'string' ? parsed.alarmNote : '';
+      const savedTask = parsed.scheduledTask && typeof parsed.scheduledTask.taskTitle === 'string'
+        ? parsed.scheduledTask
+        : null;
       if (parsed.isRunning && parsed.endTimestamp) {
         const remaining = Math.max(0, Math.round((parsed.endTimestamp - Date.now()) / 1000));
         if (remaining > 0) {
@@ -64,7 +86,9 @@ function loadSavedPomodoroState(): SavedPomodoroState {
             totalInitialSeconds,
             secondsLeft: remaining,
             isRunning: true,
-            endTimestamp: parsed.endTimestamp
+            endTimestamp: parsed.endTimestamp,
+            alarmNote: savedNote,
+            scheduledTask: savedTask
           };
         }
       }
@@ -74,7 +98,9 @@ function loadSavedPomodoroState(): SavedPomodoroState {
         totalInitialSeconds,
         secondsLeft: savedLeft > 0 ? savedLeft : targetMinutes * 60,
         isRunning: false,
-        endTimestamp: null
+        endTimestamp: null,
+        alarmNote: savedNote,
+        scheduledTask: savedTask
       };
     }
   } catch {
@@ -85,7 +111,9 @@ function loadSavedPomodoroState(): SavedPomodoroState {
     totalInitialSeconds: 25 * 60,
     secondsLeft: 25 * 60,
     isRunning: false,
-    endTimestamp: null
+    endTimestamp: null,
+    alarmNote: '',
+    scheduledTask: null
   };
 }
 
@@ -106,6 +134,8 @@ interface PomodoroTimerProps {
   compact?: boolean;
   timerRequest?: TimerRequest;
   onAlarmTrigger?: () => void;
+  petName?: string;
+  onActiveCalendarTaskChange?: (taskId: string | null) => void;
 }
 
 type RingtoneId = 'CHIPTUNE' | 'MORNING_CHIME' | 'CLASSIC_ALARM' | 'LOFI_BELL';
@@ -262,7 +292,9 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
   onPauseBgmForAlarm,
   compact = false,
   timerRequest,
-  onAlarmTrigger
+  onAlarmTrigger,
+  petName,
+  onActiveCalendarTaskChange
 }) => {
   const initialSaved = useRef<SavedPomodoroState>(loadSavedPomodoroState()).current;
   const endTimestampRef = useRef<number | null>(initialSaved.endTimestamp);
@@ -271,11 +303,19 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
   const [targetMinutes, setTargetMinutes] = useState(initialSaved.targetMinutes);
   const [customMinutes, setCustomMinutes] = useState(String(initialSaved.targetMinutes));
   const [customSeconds, setCustomSeconds] = useState('0');
-  const [alarmNote, setAlarmNote] = useState('');
+  const [alarmNote, setAlarmNote] = useState(initialSaved.alarmNote || '');
+  const [scheduledTask, setScheduledTask] = useState<ScheduledCalendarTaskMeta | null>(initialSaved.scheduledTask || null);
   const [durationError, setDurationError] = useState('');
   const [totalInitialSeconds, setTotalInitialSeconds] = useState(initialSaved.totalInitialSeconds);
   const [secondsLeft, setSecondsLeft] = useState(initialSaved.secondsLeft);
   const [isRunning, setIsRunning] = useState(initialSaved.isRunning);
+
+  const activeCountdownAlarmTimeRef = useRef<string | null>(null);
+  activeCountdownAlarmTimeRef.current = isRunning && scheduledTask?.scheduledTime ? scheduledTask.scheduledTime : null;
+
+  useEffect(() => {
+    onActiveCalendarTaskChange?.(isRunning && scheduledTask?.taskId ? scheduledTask.taskId : null);
+  }, [isRunning, scheduledTask?.taskId, onActiveCalendarTaskChange]);
 
   useEffect(() => {
     try {
@@ -284,13 +324,15 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
         totalInitialSeconds,
         secondsLeft,
         isRunning,
-        endTimestamp: isRunning ? (endTimestampRef.current ?? (Date.now() + secondsLeft * 1000)) : null
+        endTimestamp: isRunning ? (endTimestampRef.current ?? (Date.now() + secondsLeft * 1000)) : null,
+        alarmNote,
+        scheduledTask
       };
       localStorage.setItem('officepet_pomodoro_state', JSON.stringify(payload));
     } catch {
       // Ignore storage error
     }
-  }, [targetMinutes, totalInitialSeconds, secondsLeft, isRunning]);
+  }, [targetMinutes, totalInitialSeconds, secondsLeft, isRunning, alarmNote, scheduledTask]);
 
   // Cycle & Mode Context
   const [pomodoroCycle, setPomodoroCycle] = useState(1); // 1 -> 4
@@ -713,8 +755,14 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
 
       setClockAlarms(prev => {
         let triggeredAlarm: ScheduledClockAlarm | null = null;
+        let markedByMainCountdown = false;
         const nextList = prev.map(alarm => {
           if (alarm.enabled && alarm.time === currentHHMM && alarm.lastTriggeredDate !== todayKey) {
+            // Nếu bộ đếm ngược chính cũng đang đếm tới đúng mốc giờ này thì nhường bộ đếm chính phát chuông 1 lần duy nhất
+            if (activeCountdownAlarmTimeRef.current === alarm.time) {
+              markedByMainCountdown = true;
+              return { ...alarm, lastTriggeredDate: todayKey };
+            }
             triggeredAlarm = alarm;
             return { ...alarm, lastTriggeredDate: todayKey };
           }
@@ -729,7 +777,7 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
           }, 50);
         }
 
-        return triggeredAlarm ? nextList : prev;
+        return triggeredAlarm || markedByMainCountdown ? nextList : prev;
       });
     }, 1000);
 
@@ -781,19 +829,54 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
       return;
     }
     stopAlarmRingtone();
-    const mins = Math.max(1, Math.min(180, Math.round(timerRequest.minutes || 25)));
     setDurationError('');
-    setTargetMinutes(mins);
-    setCustomMinutes(String(mins));
-    setCustomSeconds('0');
-    setTotalInitialSeconds(mins * 60);
-    setSecondsLeft(mins * 60);
-    setViolationsCount(0);
-    setShowDistractionWarning(false);
-    if (timerRequest.autoStart) {
-      endTimestampRef.current = Date.now() + mins * 60 * 1000;
+    if (timerRequest.noteText !== undefined) {
+      setAlarmNote(timerRequest.noteText);
+    } else if (timerRequest.alarmLabel) {
+      setAlarmNote(timerRequest.alarmLabel);
+    }
+
+    if (timerRequest.calendarTask) {
+      setScheduledTask(timerRequest.calendarTask);
+      if (timerRequest.calendarTask.scheduledTime) {
+        addOrEnableClockAlarm(
+          timerRequest.calendarTask.scheduledTime,
+          timerRequest.noteText || timerRequest.alarmLabel || timerRequest.calendarTask.taskTitle
+        );
+      }
     } else {
-      endTimestampRef.current = null;
+      setScheduledTask(null);
+    }
+
+    if (timerRequest.exactSeconds && timerRequest.exactSeconds > 0) {
+      const totalSec = Math.max(1, Math.round(timerRequest.exactSeconds));
+      const mins = Math.max(1, Math.ceil(totalSec / 60));
+      setTargetMinutes(mins);
+      setCustomMinutes(String(Math.floor(totalSec / 60)));
+      setCustomSeconds(String(totalSec % 60));
+      setTotalInitialSeconds(totalSec);
+      setSecondsLeft(totalSec);
+      setViolationsCount(0);
+      setShowDistractionWarning(false);
+      if (timerRequest.autoStart) {
+        endTimestampRef.current = timerRequest.targetTimestamp ?? (Date.now() + totalSec * 1000);
+      } else {
+        endTimestampRef.current = null;
+      }
+    } else {
+      const mins = Math.max(1, Math.min(1440, Math.round(timerRequest.minutes || 25)));
+      setTargetMinutes(mins);
+      setCustomMinutes(String(mins));
+      setCustomSeconds('0');
+      setTotalInitialSeconds(mins * 60);
+      setSecondsLeft(mins * 60);
+      setViolationsCount(0);
+      setShowDistractionWarning(false);
+      if (timerRequest.autoStart) {
+        endTimestampRef.current = Date.now() + mins * 60 * 1000;
+      } else {
+        endTimestampRef.current = null;
+      }
     }
     setIsRunning(timerRequest.autoStart);
     setCompactTab('TIMER');
@@ -937,6 +1020,7 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
     stopAlarmRingtone();
     endTimestampRef.current = null;
     setDurationError('');
+    setScheduledTask(null);
     setTargetMinutes(mins);
     setCustomMinutes(String(mins));
     setCustomSeconds('0');
@@ -949,8 +1033,8 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
     stopAlarmRingtone();
     const mins = Number(customMinutes || 0);
     const secs = Number(customSeconds || 0);
-    if (!Number.isInteger(mins) || !Number.isInteger(secs) || mins < 0 || mins > 180 || secs < 0 || secs > 59) {
-      setDurationError('Thời gian cài đặt phải từ 0–180 phút và 0–59 giây.');
+    if (!Number.isInteger(mins) || !Number.isInteger(secs) || mins < 0 || mins > 1440 || secs < 0 || secs > 59) {
+      setDurationError('Thời gian cài đặt phải từ 0–1440 phút và 0–59 giây.');
       return;
     }
     const totalSec = mins * 60 + secs;
@@ -960,6 +1044,7 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
     }
     setDurationError('');
     endTimestampRef.current = null;
+    setScheduledTask(null);
     const effectiveMins = Math.max(1, Math.round(totalSec / 60));
     setTargetMinutes(effectiveMins);
     setTotalInitialSeconds(totalSec);
@@ -985,25 +1070,35 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
     endTimestampRef.current = null;
     setIsRunning(false);
     const effectiveMins = Math.max(1, Math.round(totalInitialSeconds / 60));
+    const apiMins = Math.min(180, effectiveMins);
+    const triggeredClockTime = scheduledTask?.scheduledTime;
     setLastCompletedMinutes(effectiveMins);
 
+    if (triggeredClockTime) {
+      const now = new Date();
+      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}-${triggeredClockTime}`;
+      setClockAlarms(prev =>
+        prev.map(a => (a.time === triggeredClockTime ? { ...a, lastTriggeredDate: todayKey } : a))
+      );
+    }
+
     // 1. Trigger Pet Wake-Up Alarm Ringtone + Voice Notification immediately!
-    startAlarmRingtone(effectiveMins, alarmNote);
+    startAlarmRingtone(effectiveMins, alarmNote, triggeredClockTime);
 
     // 2. Record session on backend and award EXP
     try {
       const res = await api.finishSession({
-        durationMinutes: effectiveMins,
+        durationMinutes: apiMins,
         mode: currentMode,
         violationsCount
       });
-      const awarded = res.data?.expAward || effectiveMins * 2;
+      const awarded = res.data?.expAward || apiMins * 2;
       setLastEarnedExp(awarded);
       onSessionFinish(awarded);
       api.setPetState('CELEBRATING').catch(() => {});
       void fetchStats();
     } catch {
-      const fallbackExp = effectiveMins * 2;
+      const fallbackExp = apiMins * 2;
       setLastEarnedExp(fallbackExp);
       onSessionFinish(fallbackExp);
     }
@@ -1079,8 +1174,13 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
     }
   };
 
+  const formatHours = (totalSec: number) => {
+    const hrs = Math.floor(totalSec / 3600);
+    return hrs.toString().padStart(2, '0');
+  };
+
   const formatMinutes = (totalSec: number) => {
-    const mins = Math.floor(totalSec / 60);
+    const mins = totalSec >= 3600 ? Math.floor((totalSec % 3600) / 60) : Math.floor(totalSec / 60);
     return mins.toString().padStart(2, '0');
   };
 
@@ -1316,14 +1416,28 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
                 }`}
               >
                 <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                  {currentMode === 'STRICT' ? '🔥 Phiên Tập Trung Nghiêm Túc' : '☕ Phiên Nghỉ Giải Lao'} • +{targetMinutes * 2} EXP
+                  {scheduledTask?.scheduledTime
+                    ? `⏰ Hẹn tới ${scheduledTask.scheduledTime} • ${scheduledTask.taskTitle}`
+                    : `${currentMode === 'STRICT' ? '🔥 Phiên Tập Trung Nghiêm Túc' : '☕ Phiên Nghỉ Giải Lao'} • +${Math.min(180, targetMinutes) * 2} EXP`}
                 </div>
 
-                <div className="text-4xl font-black text-[#2d364c] tracking-widest my-1 font-mono flex items-center justify-center gap-1.5 select-none">
+                <div className={`${secondsLeft >= 3600 ? 'text-3xl' : 'text-4xl'} font-black text-[#2d364c] tracking-widest my-1 font-mono flex items-center justify-center gap-1.5 select-none`}>
+                  {secondsLeft >= 3600 && (
+                    <>
+                      <span>{formatHours(secondsLeft)}</span>
+                      <span className={`${currentMode === 'STRICT' ? 'text-amber-500' : 'text-emerald-500'} animate-pulse`}>:</span>
+                    </>
+                  )}
                   <span>{formatMinutes(secondsLeft)}</span>
                   <span className={`${currentMode === 'STRICT' ? 'text-amber-500' : 'text-emerald-500'} animate-pulse`}>:</span>
                   <span>{formatSeconds(secondsLeft)}</span>
                 </div>
+
+                {alarmNote.trim() && (
+                  <div className="text-[11px] font-bold text-amber-900 bg-white/90 border border-amber-300 rounded-lg px-2 py-1 my-1 truncate">
+                    📝 Nhắc: "{alarmNote.trim()}"
+                  </div>
+                )}
 
                 {/* Progress Bar */}
                 <div className="w-full bg-slate-200/80 h-2 rounded-full overflow-hidden my-2 border border-slate-300">
@@ -1702,7 +1816,13 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
                     }`}
                   />
                   <span>
-                    {currentPresetInfo ? currentPresetInfo.tag.toUpperCase() : `HẸN GIỜ TÙY CHỈNH (${targetMinutes} PHÚT)`}
+                    {scheduledTask?.scheduledTime
+                      ? `⏰ HẸN NHẮC TỚI ${scheduledTask.scheduledTime} • ${scheduledTask.taskTitle.toUpperCase()}`
+                      : scheduledTask
+                      ? `📋 LỊCH TRÌNH: ${scheduledTask.taskTitle.toUpperCase()} (${targetMinutes} PHÚT)`
+                      : currentPresetInfo
+                      ? currentPresetInfo.tag.toUpperCase()
+                      : `HẸN GIỜ TÙY CHỈNH (${targetMinutes} PHÚT)`}
                   </span>
                 </div>
 
@@ -1714,16 +1834,73 @@ export const PomodoroTimer: React.FC<PomodoroTimerProps> = ({
                 )}
               </div>
 
+              {/* Đồng hồ analog để bàn chạy theo giờ thực + vòng tiến độ đếm ngược + linh vật mèo */}
+              {!compact && (
+                <PomodoroClock
+                  secondsLeft={secondsLeft}
+                  totalSeconds={totalInitialSeconds}
+                  isRunning={isRunning}
+                  mode={currentMode}
+                  petName={petName}
+                  targetAlarmTime={scheduledTask?.scheduledTime || null}
+                  scheduledTaskTitle={scheduledTask?.taskTitle || null}
+                  reminderNote={alarmNote}
+                />
+              )}
+
               {/* Giant Countdown Clock */}
-              <div className={`${compact ? 'text-4xl my-1' : 'text-6xl sm:text-7xl my-2'} font-black text-[#2d364c] tracking-widest font-mono flex items-center justify-center gap-2 select-none`}>
+              <div className={`${compact ? 'text-4xl my-1' : secondsLeft >= 3600 ? 'text-4xl sm:text-6xl my-2' : 'text-6xl sm:text-7xl my-2'} font-black text-[#2d364c] tracking-widest font-mono flex items-center justify-center gap-2 select-none`}>
+                {secondsLeft >= 3600 && (
+                  <>
+                    <span>{formatHours(secondsLeft)}</span>
+                    <span className={`${currentMode === 'STRICT' ? 'text-amber-500' : 'text-emerald-500'} animate-pulse`}>:</span>
+                  </>
+                )}
                 <span>{formatMinutes(secondsLeft)}</span>
                 <span className={`${currentMode === 'STRICT' ? 'text-amber-500' : 'text-emerald-500'} animate-pulse`}>:</span>
                 <span>{formatSeconds(secondsLeft)}</span>
               </div>
 
+              {/* Thẻ hiển thị rõ thời gian cài nhắc & lời nhắc theo ghi chú */}
+              {(scheduledTask || alarmNote.trim()) && (
+                <div className="max-w-lg mx-auto my-2.5 px-3.5 py-2.5 rounded-xl bg-white border-2 border-slate-900 shadow-[2px_2px_0_#0f172a] text-left flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    {scheduledTask && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-black text-slate-900">
+                        {scheduledTask.scheduledTime && (
+                          <span className="px-2 py-0.5 rounded bg-[#23293a] text-amber-300 font-mono text-[11px]">
+                            ⏰ Hẹn lúc {scheduledTask.scheduledTime}
+                          </span>
+                        )}
+                        <span className="truncate">📋 {scheduledTask.taskTitle}</span>
+                      </div>
+                    )}
+                    {alarmNote.trim() && (
+                      <div className="text-xs font-semibold text-slate-700 break-words">
+                        📝 Lời nhắc khi đến giờ: <strong className="text-amber-900">"{alarmNote.trim()}"</strong>
+                      </div>
+                    )}
+                  </div>
+                  {scheduledTask && (
+                    <button
+                      type="button"
+                      onClick={() => setScheduledTask(null)}
+                      title="Bỏ ghim lịch trình này"
+                      className="px-2 py-0.5 rounded text-[10px] font-black bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 border border-slate-300 transition shrink-0"
+                    >
+                      Bỏ ghim
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Scientific Subtitle & Recommended Break Info */}
               <p className="text-xs text-slate-600 font-semibold max-w-lg mx-auto leading-relaxed mt-1">
-                {currentPresetInfo
+                {scheduledTask?.scheduledTime
+                  ? `Đang đếm ngược trực tiếp tới mốc ${scheduledTask.scheduledTime} — Khi chạm 00:00 thú cưng sẽ reo chuông "${
+                      RINGTONE_OPTIONS.find(r => r.id === selectedRingtone)?.name
+                    }" và nhắc "${alarmNote.trim() || scheduledTask.taskTitle}"!`
+                  : currentPresetInfo
                   ? currentPresetInfo.desc
                   : `Đếm ngược ${targetMinutes} phút — Hết giờ thú cưng sẽ mở nhạc chuông "${
                       RINGTONE_OPTIONS.find(r => r.id === selectedRingtone)?.name

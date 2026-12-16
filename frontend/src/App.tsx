@@ -6,6 +6,7 @@ import { PixelPetCanvas } from './components/PixelPetCanvas';
 import { DesktopOverlay } from './components/DesktopOverlay';
 import { DesktopPetPiPView } from './components/DesktopPetPiPView';
 import { PomodoroTimer, TimerRequest } from './components/PomodoroTimer';
+import { WorkCalendar } from './components/WorkCalendar';
 import { AICompanionChat } from './components/AICompanionChat';
 import { SharedGarden } from './components/SharedGarden';
 import { MusicPlayer } from './components/MusicPlayer';
@@ -27,7 +28,6 @@ import { PET_RESPONSES } from './utils/petResponses';
 import { extractAddressingFromUser, formatAddressing, getActiveAddressing, isDndActive, isSoundAllowed, setActiveAddressing, subscribeAddressing } from './utils/petAddressing';
 import { playTtsSpeech } from './utils/tts';
 import { formatCleanSongTitle } from './utils/songFormatter';
-import { burstScanEmotion, getLastMoodResult, EmotionScanResult } from './services/emotionService';
 
 import {
   Heart, Utensils, MessageSquare, Timer, TreePine, Music, ShoppingBag,
@@ -35,7 +35,7 @@ import {
   Maximize2, Activity, Coffee, Sun, Monitor, HelpCircle, X, Pencil, Award,
   Moon, Smile, ThumbsUp, Footprints, Flame, Zap, Camera, Volume2,
   GraduationCap, ShieldCheck, Coins, RefreshCw, Hand, Droplets, Menu,
-  Crown, Share2, ChevronRight, ChevronLeft, Clock, Settings
+  Crown, Share2, ChevronRight, ChevronLeft, Clock, Settings, CalendarDays
 } from 'lucide-react';
 
 const PET_ANIMATION_ACTIONS: Array<{
@@ -84,25 +84,19 @@ export const App: React.FC = () => {
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
   const [musicRequest, setMusicRequest] = useState<MusicRequest>();
   const [timerRequest, setTimerRequest] = useState<TimerRequest>();
+  const [focusView, setFocusView] = useState<'CALENDAR' | 'TIMER'>('CALENDAR');
+  const [activeCalendarTaskId, setActiveCalendarTaskId] = useState<string | null>(null);
+  useEffect(() => {
+    // Mọi yêu cầu hẹn giờ (từ trợ lý AI, giọng nói, lịch...) đều đưa người dùng sang bộ hẹn giờ
+    if (timerRequest && timerRequest.action !== 'STOP_ALARM') setFocusView('TIMER');
+  }, [timerRequest]);
   const [isYoutubePlaying, setIsYoutubePlaying] = useState(false);
   const [isBgmPlaying, setIsBgmPlaying] = useState(true);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const bgmManualOffRef = useRef(false);
   const idleAnimationTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [addressingConfig, setAddressingConfig] = useState(getActiveAddressing);
-  const [currentMood, setCurrentMood] = useState<EmotionScanResult | null>(() => getLastMoodResult());
-  const [isEmotionScanning, setIsEmotionScanning] = useState(false);
   useEffect(() => subscribeAddressing(setAddressingConfig), []);
-  useEffect(() => {
-    const handler = (ev: Event) => {
-      const customEv = ev as CustomEvent<EmotionScanResult>;
-      if (customEv.detail) {
-        setCurrentMood(customEv.detail);
-      }
-    };
-    window.addEventListener('officepet-mood-scanned', handler);
-    return () => window.removeEventListener('officepet-mood-scanned', handler);
-  }, []);
   useEffect(() => {
     if (user) {
       const nextAddr = extractAddressingFromUser(user);
@@ -470,78 +464,6 @@ export const App: React.FC = () => {
     showTemporarySpeechBubble(bubbleMsg, 5000);
   }, [handlePetStateChange, showTemporarySpeechBubble]);
 
-  const triggerMoodReaction = useCallback((res: EmotionScanResult, isManual = false) => {
-    setCurrentMood(res);
-    const bubbleText = `${res.emoji} [${res.labelVi} • ${res.confidence}%] ${res.speechText}`;
-    if (res.emotion === 'Anger' || res.emotion === 'Disgust') {
-      handleInteraction('DRINKING', bubbleText);
-      if (isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
-    } else if (res.emotion === 'Sadness') {
-      handleInteraction('PETTING', bubbleText);
-      if (isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
-    } else if (res.emotion === 'Happiness' || res.emotion === 'Fear') {
-      handleInteraction('HAPPY', bubbleText);
-      if (isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
-    } else if (res.emotion === 'Surprise') {
-      handleInteraction('WAVING', bubbleText);
-      if (isManual && isSoundAllowed(getActiveAddressing())) void playTtsSpeech(res.speechText);
-    } else if (isManual) {
-      showTemporarySpeechBubble(bubbleText, 5000);
-    }
-  }, [handleInteraction, showTemporarySpeechBubble]);
-
-  const handleManualEmotionScan = useCallback(async () => {
-    if (isEmotionScanning) return;
-    setIsEmotionScanning(true);
-    try {
-      const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
-      if (res) {
-        triggerMoodReaction(res, true);
-      } else {
-        showTemporarySpeechBubble('📷 Không tìm thấy khuôn mặt hoặc webcam đang bận/bị che!', 4500);
-      }
-    } finally {
-      setIsEmotionScanning(false);
-    }
-  }, [isEmotionScanning, triggerMoodReaction, showTemporarySpeechBubble]);
-
-  // Periodic Emotion Burst Scan (Runs only when enabled; camera turns on ~1.5s then shuts off completely)
-  useEffect(() => {
-    if (!user || !pet) return;
-    if (!addressingConfig.aiEmotionScanEnabled) return;
-
-    const intervalSec = Math.max(10, Math.min(600, Number(addressingConfig.emotionScanInterval) || 30));
-
-    const initialTimeout = setTimeout(async () => {
-      const cfg = getActiveAddressing();
-      if (!cfg.aiEmotionScanEnabled || isDndActive(cfg)) return;
-      setIsEmotionScanning(true);
-      try {
-        const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
-        if (res) triggerMoodReaction(res, false);
-      } finally {
-        setIsEmotionScanning(false);
-      }
-    }, 4500);
-
-    const timer = setInterval(async () => {
-      const cfg = getActiveAddressing();
-      if (!cfg.aiEmotionScanEnabled || isDndActive(cfg)) return;
-      setIsEmotionScanning(true);
-      try {
-        const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
-        if (res) triggerMoodReaction(res, false);
-      } finally {
-        setIsEmotionScanning(false);
-      }
-    }, intervalSec * 1000);
-
-    return () => {
-      clearTimeout(initialTimeout);
-      clearInterval(timer);
-    };
-  }, [user?.id, pet?.id, addressingConfig.aiEmotionScanEnabled, addressingConfig.emotionScanInterval, triggerMoodReaction]);
-
   const handleFeed = async () => {
     handlePetStateChange('EATING', PET_RESPONSES.feed.bubble);
     showTemporarySpeechBubble(PET_RESPONSES.feed.bubble, 5000);
@@ -726,6 +648,7 @@ export const App: React.FC = () => {
       if (action === 'drink') void h.handleDrink();
       if (action === 'levelUp') void h.handleLevelUp();
       if (action === 'openTimer' && h.pet) {
+        setFocusView('TIMER');
         setActiveTab('FOCUS');
         bridge.showDashboard();
       }
@@ -912,7 +835,7 @@ export const App: React.FC = () => {
                 <>
                   <VoiceAssistant
                     petName={pet.name}
-                    autoListen={!isOverlayVisible}
+                    autoListen={false}
                     onFeed={() => void handleFeed()}
                     onDrink={() => handleDrink()}
                     onStroke={() => void handleStroke()}
@@ -920,7 +843,12 @@ export const App: React.FC = () => {
                     onAction={(state, msg) => handleInteraction(state, msg)}
                     onChangeRoom={theme => setPetRoomTheme(theme)}
                     onChangeScale={scale => void handleSetScale(scale)}
-                    onNavigate={tab => setActiveTab(tab)}
+                    onNavigate={(tab, subFocusView) => {
+                      setActiveTab(tab);
+                      if (tab === 'FOCUS' && subFocusView) {
+                        setFocusView(subFocusView);
+                      }
+                    }}
                     onMembershipChange={handleRefreshUser}
                     onJoinHotRoom={async (topic, query) => {
                       try {
@@ -978,9 +906,25 @@ export const App: React.FC = () => {
                     }}
                     onStopMusic={() => stopAllMusic()}
                     onResumeBgm={() => resumeDefaultBgm()}
-                    onStartTimer={(minutes, autoStart, action, alarmTime, alarmLabel) => {
-                      setTimerRequest({ minutes, autoStart, action, alarmTime, alarmLabel, requestId: Date.now() });
+                    onStartTimer={(minutes, autoStart, action, alarmTime, alarmLabel, extra) => {
+                      if (extra?.pomodoroMode) {
+                        api.setPetMode(extra.pomodoroMode).catch(() => {});
+                        setPet(prev => (prev ? { ...prev, currentMode: extra.pomodoroMode! } : prev));
+                      }
+                      setTimerRequest({
+                        minutes,
+                        autoStart,
+                        action,
+                        alarmTime,
+                        alarmLabel,
+                        exactSeconds: extra?.exactSeconds,
+                        targetTimestamp: extra?.targetTimestamp,
+                        noteText: extra?.noteText,
+                        calendarTask: extra?.calendarTask,
+                        requestId: Date.now()
+                      });
                       if (action !== 'STOP_ALARM') {
+                        setFocusView('TIMER');
                         setActiveTab('FOCUS');
                       }
                     }}
@@ -1003,26 +947,6 @@ export const App: React.FC = () => {
                   >
                     <Music size={13} className={isBgmPlaying ? 'text-amber-300 animate-bounce' : 'text-slate-400'} />
                     <span>{isBgmPlaying ? 'Nhạc nền: Bật' : 'Nhạc nền: Tắt'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleManualEmotionScan()}
-                    title={`Camera Cảm Xúc AI: ${currentMood ? `${currentMood.emoji} ${currentMood.labelVi} (${currentMood.confidence}%)` : 'Chưa có biểu tượng cảm xúc'} — Bấm để quét ngay!`}
-                    className={`flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-black border-2 border-slate-950 shadow-[0_2px_0_#000] active:translate-y-[2px] active:shadow-none transition cursor-pointer ${
-                      currentMood
-                        ? 'bg-teal-400 hover:bg-teal-300 text-slate-950'
-                        : 'bg-[#231e36] hover:bg-[#332b4f] text-teal-300'
-                    }`}
-                  >
-                    <Camera size={13} className={isEmotionScanning ? 'animate-spin' : ''} />
-                    <span className="text-base leading-none">{currentMood ? currentMood.emoji : '🎭'}</span>
-                    <span>
-                      {isEmotionScanning
-                        ? 'Đang quét...'
-                        : currentMood
-                        ? `${currentMood.labelVi} (${currentMood.confidence}%)`
-                        : 'Quét cảm xúc'}
-                    </span>
                   </button>
                   <button
                     type="button"
@@ -1224,7 +1148,7 @@ export const App: React.FC = () => {
                       activeTab === 'FOCUS' ? 'pixel-tab-active' : 'pixel-tab-inactive'
                     }`}
                   >
-                    <span className="group-hover:translate-x-1 transition-transform">Pomodoro</span>
+                    <span className="group-hover:translate-x-1 transition-transform">Lịch & Pomodoro</span>
                     {activeTab === 'FOCUS' ? (
                       <span className="w-2 h-2 rounded-full bg-slate-950" />
                     ) : (
@@ -1547,46 +1471,7 @@ export const App: React.FC = () => {
                               <div className="flex items-center gap-1 text-[11px] text-emerald-400 font-mono font-black pl-2 border-l border-slate-700">
                                 <span>{pet.happiness}%</span>
                               </div>
-
-                              {/* Owner Mood Badge with Emoji */}
-                              <button
-                                type="button"
-                                onClick={() => void handleManualEmotionScan()}
-                                title={currentMood ? `Cảm xúc của bạn: ${currentMood.emoji} ${currentMood.labelVi} (${currentMood.confidence}%) — Bấm để quét lại` : 'Bấm để nhận diện cảm xúc khuôn mặt qua webcam'}
-                                className="flex items-center gap-1 text-[11px] font-bold pl-2 border-l border-slate-700 hover:text-teal-300 transition cursor-pointer"
-                              >
-                                <span className="text-sm leading-none">{currentMood ? currentMood.emoji : '🎭'}</span>
-                                <span className={currentMood ? 'text-teal-300 font-bold' : 'text-slate-400 font-medium'}>
-                                  {isEmotionScanning ? 'Đang quét...' : (currentMood ? currentMood.labelVi : 'Quét cảm xúc')}
-                                </span>
-                              </button>
                             </div>
-
-                            {/* TOP-RIGHT PROMINENT DETECTED EMOTION ICON BADGE */}
-                            <button
-                              type="button"
-                              onClick={() => void handleManualEmotionScan()}
-                              title="Nhấp để quét cảm xúc khuôn mặt qua AI RAF-DB ONNX"
-                              className="absolute top-4 right-4 z-20 flex items-center gap-2.5 bg-[#fffcf7]/95 hover:bg-white border-2 border-slate-950 px-3.5 py-2 rounded-xl shadow-[3px_3px_0px_#000] transition cursor-pointer"
-                            >
-                              <div className="w-8 h-8 rounded-lg bg-teal-100 border border-slate-900 flex items-center justify-center text-xl shrink-0">
-                                {isEmotionScanning ? '⏳' : currentMood ? currentMood.emoji : '🎭'}
-                              </div>
-                              <div className="text-left">
-                                <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 leading-none">
-                                  Cảm xúc AI hiện tại
-                                </div>
-                                <div className="text-xs font-black text-slate-950 mt-0.5 flex items-center gap-1">
-                                  <span>
-                                    {isEmotionScanning
-                                      ? 'Đang phân tích...'
-                                      : currentMood
-                                      ? `${currentMood.labelVi} (${currentMood.confidence}%)`
-                                      : 'Bấm để quét ngay'}
-                                  </span>
-                                </div>
-                              </div>
-                            </button>
 
                             {/* Pet & Speech Bubble inside the Room */}
                             <div className="relative z-10 flex flex-col items-center justify-center">
@@ -1903,12 +1788,108 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* TAB 3: POMODORO & WELLNESS (Persistently mounted so countdown & Pet wake-up alarm work across all tabs) */}
+        {/* TAB 3: LỊCH LÀM VIỆC + POMODORO & WELLNESS (PomodoroTimer luôn được mount để đếm ngược & báo thức chạy xuyên các tab) */}
         {user?.role === 'USER' && pet && (
           <div className={activeTab === 'FOCUS' ? 'block' : 'hidden'}>
+            <div className="max-w-6xl mx-auto mb-5 flex justify-center">
+              <div
+                role="tablist"
+                aria-label="Chọn chế độ quản lý thời gian"
+                className="inline-flex gap-1.5 p-1.5 rounded-xl bg-[#fffcf7] border-2 border-slate-900 shadow-[3px_3px_0_#0f172a]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={focusView === 'CALENDAR'}
+                  onClick={() => setFocusView('CALENDAR')}
+                  className={`px-4 py-2 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                    focusView === 'CALENDAR'
+                      ? 'bg-amber-400 text-slate-950 border-2 border-slate-900 shadow-[0_2px_0_#0f172a]'
+                      : 'text-slate-600 hover:text-slate-900 border-2 border-transparent'
+                  }`}
+                >
+                  <CalendarDays size={14} /> Lịch làm việc
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={focusView === 'TIMER'}
+                  onClick={() => setFocusView('TIMER')}
+                  className={`px-4 py-2 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                    focusView === 'TIMER'
+                      ? 'bg-amber-400 text-slate-950 border-2 border-slate-900 shadow-[0_2px_0_#0f172a]'
+                      : 'text-slate-600 hover:text-slate-900 border-2 border-transparent'
+                  }`}
+                >
+                  <Timer size={14} /> Hẹn giờ & Pomodoro
+                </button>
+              </div>
+            </div>
+
+            <div className={focusView === 'CALENDAR' ? 'block' : 'hidden'}>
+              <WorkCalendar
+                key={user.id}
+                storageScope={user.id}
+                petName={pet.name}
+                activeRunningTaskId={activeCalendarTaskId}
+                onStartTaskTimer={task => {
+                  const reminderNote = task.note.trim() || task.title.trim();
+                  if (task.time && /^\d{2}:\d{2}$/.test(task.time)) {
+                    const [y, m, d] = task.date.split('-').map(Number);
+                    const [hh, mm] = task.time.split(':').map(Number);
+                    const now = Date.now();
+                    let target = new Date(y, (m || 1) - 1, d || 1, hh, mm, 0, 0);
+                    if (target.getTime() <= now) {
+                      target = new Date(now);
+                      target.setHours(hh, mm, 0, 0);
+                      if (target.getTime() <= now) {
+                        target.setDate(target.getDate() + 1);
+                      }
+                    }
+                    const exactSeconds = Math.max(1, Math.round((target.getTime() - now) / 1000));
+                    const effectiveDate = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
+                    setTimerRequest({
+                      minutes: Math.max(1, Math.ceil(exactSeconds / 60)),
+                      exactSeconds,
+                      targetTimestamp: target.getTime(),
+                      autoStart: true,
+                      action: 'START',
+                      alarmTime: task.time,
+                      alarmLabel: reminderNote,
+                      noteText: reminderNote,
+                      calendarTask: {
+                        taskId: task.id,
+                        taskTitle: task.title,
+                        scheduledTime: task.time,
+                        scheduledDate: effectiveDate
+                      },
+                      requestId: Date.now()
+                    });
+                  } else {
+                    setTimerRequest({
+                      minutes: 25,
+                      autoStart: true,
+                      action: 'START',
+                      noteText: reminderNote,
+                      calendarTask: {
+                        taskId: task.id,
+                        taskTitle: task.title,
+                        scheduledDate: task.date
+                      },
+                      requestId: Date.now()
+                    });
+                  }
+                  setFocusView('TIMER');
+                }}
+              />
+            </div>
+
+            <div className={focusView === 'TIMER' ? 'block' : 'hidden'}>
             <PomodoroTimer
               currentMode={pet.currentMode}
               timerRequest={timerRequest}
+              petName={pet.name}
+              onActiveCalendarTaskChange={setActiveCalendarTaskId}
               onPetStateChange={handlePetStateChange}
               onPauseBgmForAlarm={pauseBgmForCustomSong}
               onModeChange={mode => {
@@ -1923,6 +1904,7 @@ export const App: React.FC = () => {
                 schedulePetIdleAnimation();
               }}
             />
+            </div>
           </div>
         )}
 
@@ -2351,7 +2333,10 @@ export const App: React.FC = () => {
               isEmbeddedTab={true}
               onPetUpdate={(updatedPet) => setPet(updatedPet)}
               onNavigateToAction={(actionType) => {
-                if (actionType === 'POMODORO') setActiveTab('FOCUS');
+                if (actionType === 'POMODORO') {
+                  setFocusView('TIMER');
+                  setActiveTab('FOCUS');
+                }
                 else if (actionType === 'CHAT') setActiveTab('AI_CHAT');
                 else if (actionType === 'MUSIC') setActiveTab('MUSIC');
                 else if (actionType === 'GARDEN') setActiveTab('GARDEN');

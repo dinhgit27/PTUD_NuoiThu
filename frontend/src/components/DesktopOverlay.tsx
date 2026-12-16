@@ -4,7 +4,6 @@ import { api } from '../services/api';
 import { PixelPetCanvas } from './PixelPetCanvas';
 import { AnimationState, LofiTrack, MusicRequest, UserPet } from '../types';
 import { formatAddressing, getActiveAddressing, subscribeAddressing } from '../utils/petAddressing';
-import { burstScanEmotion, getLastMoodResult, EmotionScanResult } from '../services/emotionService';
 import { AICompanionChat } from './AICompanionChat';
 import { MusicPlayer } from './MusicPlayer';
 import { PomodoroTimer, TimerRequest } from './PomodoroTimer';
@@ -85,55 +84,6 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
   const [showGuide, setShowGuide] = useState(false);
   const [addressing, setAddressing] = useState(getActiveAddressing);
   const [isRoaming, setIsRoaming] = useState(() => getActiveAddressing().desktopAutoRoam);
-  const [lastMood, setLastMood] = useState<EmotionScanResult | null>(() => getLastMoodResult());
-  const [isScanningMood, setIsScanningMood] = useState(false);
-
-  const triggerWebcamEmotionScan = useCallback(async (showBubble = false) => {
-    if (isScanningMood) return;
-    setIsScanningMood(true);
-    try {
-      const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
-      if (res) {
-        setLastMood(res);
-        if (showBubble) {
-          onPetInteraction?.(res.reactionState, `${res.emoji} [${res.labelVi} • ${res.confidence}%] ${res.speechText}`);
-        }
-      } else if (showBubble) {
-        onPetInteraction?.(pet.currentState, '📷 Không tìm thấy khuôn mặt hoặc webcam đang bận/bị che!');
-      }
-    } finally {
-      setIsScanningMood(false);
-    }
-  }, [isScanningMood, onPetInteraction, pet.currentState]);
-
-  useEffect(() => {
-    const handler = (ev: Event) => {
-      const customEv = ev as CustomEvent<EmotionScanResult>;
-      if (customEv.detail) setLastMood(customEv.detail);
-    };
-    const storageHandler = (ev: StorageEvent) => {
-      if (ev.key === 'officepet_last_mood' && ev.newValue) {
-        try {
-          setLastMood(JSON.parse(ev.newValue));
-        } catch {}
-      }
-    };
-    window.addEventListener('officepet-mood-scanned', handler);
-    window.addEventListener('storage', storageHandler);
-    return () => {
-      window.removeEventListener('officepet-mood-scanned', handler);
-      window.removeEventListener('storage', storageHandler);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isDesktopWindow || !addressing.aiEmotionScanEnabled) return;
-    const intervalSec = Math.max(10, Math.min(600, Number(addressing.emotionScanInterval) || 30));
-    const timer = setInterval(() => {
-      void triggerWebcamEmotionScan(true);
-    }, intervalSec * 1000);
-    return () => clearInterval(timer);
-  }, [isDesktopWindow, addressing.aiEmotionScanEnabled, addressing.emotionScanInterval, triggerWebcamEmotionScan]);
   useEffect(() => {
     return subscribeAddressing(cfg => {
       setAddressing(cfg);
@@ -1348,22 +1298,6 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
         }`}
         title="Di chuột vào để mở bảng chức năng • Giữ chuột trái để kéo vị trí • Nhấp để vuốt ve (+30 EXP)"
       >
-        <button
-          type="button"
-          onClick={e => {
-            e.stopPropagation();
-            void triggerWebcamEmotionScan(true);
-          }}
-          title={
-            lastMood
-              ? `Cảm xúc hiện tại: ${lastMood.emoji} ${lastMood.labelVi} (${lastMood.confidence}%) — Nhấp để quét lại`
-              : 'Nhấp để quét nhận diện cảm xúc AI'
-          }
-          className="electron-overlay-no-drag mb-1 px-2 py-0.5 rounded-full bg-slate-900/90 hover:bg-slate-900 text-teal-300 border border-teal-400/50 shadow-sm flex items-center gap-1 text-[10px] font-black transition cursor-pointer"
-        >
-          <span className="text-xs leading-none">{lastMood ? lastMood.emoji : '🎭'}</span>
-          <span>{isScanningMood ? 'Đang quét...' : lastMood ? lastMood.labelVi : 'Cảm xúc'}</span>
-        </button>
         <PixelPetCanvas
           petType={pet.petType}
           currentState={activeAnimationState}
@@ -1435,7 +1369,7 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
               >
                 <VoiceAssistant
                   embedded={true}
-                  autoListen={true}
+                  autoListen={false}
                   autoStart={activePanel === 'voice'}
                   petName={pet.name}
                   onFeed={handleFeedAction}
@@ -1463,8 +1397,22 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
                   onPlayMusic={openMusicFromChat}
                   onStopMusic={handleStopMusic}
                   onResumeBgm={handleResumeBgm}
-                  onStartTimer={(minutes, autoStart, action, alarmTime, alarmLabel) => {
-                    setTimerRequest({ minutes, autoStart, action, alarmTime, alarmLabel, requestId: Date.now() });
+                  onStartTimer={(minutes, autoStart, action, alarmTime, alarmLabel, extra) => {
+                    if (extra?.pomodoroMode) {
+                      onModeChange?.(extra.pomodoroMode);
+                    }
+                    setTimerRequest({
+                      minutes,
+                      autoStart,
+                      action,
+                      alarmTime,
+                      alarmLabel,
+                      exactSeconds: extra?.exactSeconds,
+                      targetTimestamp: extra?.targetTimestamp,
+                      noteText: extra?.noteText,
+                      calendarTask: extra?.calendarTask,
+                      requestId: Date.now()
+                    });
                     if (action !== 'STOP_ALARM') {
                       setPanel('pomodoro');
                     }
@@ -1573,7 +1521,7 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
           <div className="min-h-0 flex-1 overflow-hidden">
             <VoiceAssistant
               embedded={true}
-              autoListen={true}
+              autoListen={false}
               autoStart={true}
               petName={pet.name}
               onFeed={handleFeedAction}
@@ -1594,8 +1542,22 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
               onPlayMusic={openMusicFromChat}
               onStopMusic={handleStopMusic}
               onResumeBgm={handleResumeBgm}
-              onStartTimer={(minutes, autoStart, action, alarmTime, alarmLabel) => {
-                setTimerRequest({ minutes, autoStart, action, alarmTime, alarmLabel, requestId: Date.now() });
+              onStartTimer={(minutes, autoStart, action, alarmTime, alarmLabel, extra) => {
+                if (extra?.pomodoroMode) {
+                  onModeChange?.(extra.pomodoroMode);
+                }
+                setTimerRequest({
+                  minutes,
+                  autoStart,
+                  action,
+                  alarmTime,
+                  alarmLabel,
+                  exactSeconds: extra?.exactSeconds,
+                  targetTimestamp: extra?.targetTimestamp,
+                  noteText: extra?.noteText,
+                  calendarTask: extra?.calendarTask,
+                  requestId: Date.now()
+                });
                 if (action !== 'STOP_ALARM') {
                   setPanel('pomodoro');
                 }
@@ -1676,24 +1638,6 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
       >
         <div className="relative flex flex-col items-center">
           {!hasExpandedLayout && renderLabeledHoverMenu(true)}
-
-          {/* Persistent Emotion Icon + Label Badge above Floating Pet */}
-          <button
-            type="button"
-            onClick={e => {
-              e.stopPropagation();
-              void triggerWebcamEmotionScan(true);
-            }}
-            title={
-              lastMood
-                ? `Cảm xúc hiện tại: ${lastMood.emoji} ${lastMood.labelVi} (${lastMood.confidence}%) — Nhấp để quét lại`
-                : 'Nhấp để quét nhận diện cảm xúc AI'
-            }
-            className="mb-1 px-2.5 py-0.5 rounded-full bg-slate-900/95 hover:bg-slate-900 text-teal-300 border-2 border-slate-950 shadow-[2px_2px_0_#000] flex items-center gap-1.5 text-[10px] font-black transition cursor-pointer"
-          >
-            <span className="text-xs leading-none">{lastMood ? lastMood.emoji : '🎭'}</span>
-            <span>{isScanningMood ? 'Đang quét...' : lastMood ? `${lastMood.labelVi} (${lastMood.confidence}%)` : 'Quét cảm xúc'}</span>
-          </button>
 
           {/* The 2D Pixel Pet Canvas */}
           <div

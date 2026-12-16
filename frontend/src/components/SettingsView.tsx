@@ -12,9 +12,7 @@ import {
   MessageCircleHeart,
   Clock,
   Brain,
-  Music,
-  Camera,
-  Smile
+  Music
 } from 'lucide-react';
 import { api } from '../services/api';
 import { User, UserPet } from '../types';
@@ -29,7 +27,6 @@ import {
   setActiveAddressing
 } from '../utils/petAddressing';
 import { playTtsSpeech } from '../utils/tts';
-import { burstScanEmotion, getLastMoodResult, EMOTION_META, EmotionType, EmotionScanResult } from '../services/emotionService';
 
 interface SettingsViewProps {
   currentUser: User;
@@ -93,36 +90,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     currentUser.preference?.aiLearningEnabled ?? true
   );
 
-  // 5. Camera Cảm Xúc AI
-  const [aiEmotionScanEnabled, setAiEmotionScanEnabled] = useState(initialAddr.aiEmotionScanEnabled);
-  const [emotionScanInterval, setEmotionScanInterval] = useState(initialAddr.emotionScanInterval || 30);
-  const [testingEmotionScan, setTestingEmotionScan] = useState(false);
-  const [lastTestedEmotion, setLastTestedEmotion] = useState<{
-    emotion: string;
-    labelVi: string;
-    emoji: string;
-    confidence: number;
-  } | null>(() => {
-    const saved = getLastMoodResult();
-    return saved ? { emotion: saved.emotion, labelVi: saved.labelVi, emoji: saved.emoji, confidence: saved.confidence } : null;
-  });
-
-  useEffect(() => {
-    const handler = (ev: Event) => {
-      const customEv = ev as CustomEvent<EmotionScanResult>;
-      if (customEv.detail) {
-        setLastTestedEmotion({
-          emotion: customEv.detail.emotion,
-          labelVi: customEv.detail.labelVi,
-          emoji: customEv.detail.emoji,
-          confidence: customEv.detail.confidence
-        });
-      }
-    };
-    window.addEventListener('officepet-mood-scanned', handler);
-    return () => window.removeEventListener('officepet-mood-scanned', handler);
-  }, []);
-
   const [saving, setSaving] = useState(false);
   const [testingVoice, setTestingVoice] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -146,8 +113,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDndStartTime(currentUser.preference?.dndStartTime || '');
     setDndEndTime(currentUser.preference?.dndEndTime || '');
     setAiLearningEnabled(currentUser.preference?.aiLearningEnabled ?? true);
-    setAiEmotionScanEnabled(addr.aiEmotionScanEnabled);
-    setEmotionScanInterval(addr.emotionScanInterval || 30);
   }, [currentUser]);
 
   useEffect(() => {
@@ -179,8 +144,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     quietMode,
     dndStartTime,
     dndEndTime,
-    aiEmotionScanEnabled,
-    emotionScanInterval: Number(emotionScanInterval) || 30
+    aiEmotionScanEnabled: false,
+    emotionScanInterval: 30
   });
 
   const handleTestVoice = async () => {
@@ -195,28 +160,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
     } finally {
       setTestingVoice(false);
-    }
-  };
-
-  const handleTestEmotionScan = async () => {
-    try {
-      setTestingEmotionScan(true);
-      const res = await burstScanEmotion({ maxWaitMs: 3500, sampleFrames: 4 });
-      if (res) {
-        setLastTestedEmotion({
-          emotion: res.emotion,
-          labelVi: res.labelVi,
-          emoji: res.emoji,
-          confidence: res.confidence
-        });
-        showToast('success', `Đã quét: ${res.emoji} ${res.labelVi} (${res.confidence}%) — Camera đã tắt hoàn toàn!`);
-      } else {
-        showToast('error', 'Không nhận diện được khuôn mặt hoặc webcam đang bận.');
-      }
-    } catch (err: any) {
-      showToast('error', 'Lỗi khi kích hoạt webcam: ' + (err?.message || 'Không có quyền'));
-    } finally {
-      setTestingEmotionScan(false);
     }
   };
 
@@ -659,166 +602,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-4 h-4 accent-slate-900 cursor-pointer"
               />
             </label>
-          </div>
-        </section>
-
-        {/* GROUP 5: CAMERA CẢM XÚC AI (THẤU CẢM TÂM TRẠNG) */}
-        <section className="bg-[#fffdfa] border-2 border-slate-900 rounded-2xl shadow-[3px_3px_0px_#0f172a] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-teal-300 border-2 border-slate-900 flex items-center justify-center">
-                <Camera size={16} className="text-slate-900" />
-              </div>
-              <div>
-                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <span>5. Camera Cảm Xúc AI (Thấu Cảm Tâm Trạng)</span>
-                  <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[10px] font-bold">Mới • RAF-DB ONNX</span>
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Tự động chớp camera 1.5 giây định kỳ để nhận diện tâm trạng (Vui, Căng thẳng, Buồn bã, Tập trung) rồi tắt hẳn camera ngay.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleTestEmotionScan}
-              disabled={testingEmotionScan}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 border-slate-900 bg-teal-400 hover:bg-teal-300 text-slate-950 font-black text-xs shadow-[2px_2px_0px_#0f172a] active:translate-y-[1px] transition disabled:opacity-60 cursor-pointer"
-            >
-              <Camera size={14} className={testingEmotionScan ? 'animate-spin' : ''} />
-              <span className="text-sm">{lastTestedEmotion ? lastTestedEmotion.emoji : '🎭'}</span>
-              <span>{testingEmotionScan ? 'Đang mở cam quét 1.5s...' : 'Thử quét cảm xúc ngay'}</span>
-            </button>
-          </div>
-
-          {/* KHỐI HIỂN THỊ BIỂU TƯỢNG VÀ TRẠNG THÁI CẢM XÚC HIỆN TẠI */}
-          <div className="p-4 rounded-xl border-2 border-slate-900 bg-gradient-to-r from-teal-50 via-emerald-50 to-amber-50 shadow-[3px_3px_0px_#0f172a] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <div className="w-14 h-14 rounded-2xl bg-white border-2 border-slate-900 flex items-center justify-center text-3xl shadow-[2px_2px_0px_#0f172a] shrink-0">
-                  {lastTestedEmotion ? lastTestedEmotion.emoji : '🎭'}
-                </div>
-                <div>
-                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                    <span>Biểu tượng cảm xúc hiện tại</span>
-                    {lastTestedEmotion && (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-teal-200 text-teal-900 border border-teal-700">
-                        {lastTestedEmotion.confidence}% tin cậy
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
-                    <span>{lastTestedEmotion ? lastTestedEmotion.labelVi : 'Chưa có dữ liệu cảm xúc'}</span>
-                    {lastTestedEmotion && (
-                      <span className="text-xl leading-none">{lastTestedEmotion.emoji}</span>
-                    )}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    {lastTestedEmotion
-                      ? 'AI đã nhận diện khuôn mặt và thú cưng sẽ phản ứng tương ứng với cảm xúc này.'
-                      : 'Nhấn nút "Thử quét cảm xúc ngay" để bật webcam chớp 1.5s và nhận diện cảm xúc của bạn.'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1 text-[11px] shrink-0">
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/90 border border-slate-300 font-bold text-slate-700 shadow-sm">
-                  <CheckCircle2 size={12} className="text-emerald-600" />
-                  <span>Cam tự tắt 100%</span>
-                </span>
-                {lastTestedEmotion && (
-                  <span className="text-[10px] text-slate-500 font-medium">
-                    RAF-DB Deep Model
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* DANH SÁCH 7 BIỂU TƯỢNG CẢM XÚC HỖ TRỢ */}
-            <div className="pt-2.5 border-t border-slate-200/80">
-              <div className="text-[11px] font-black text-slate-700 mb-2 flex items-center gap-1.5">
-                <Smile size={13} className="text-teal-700" />
-                <span>Các biểu tượng cảm xúc AI nhận diện được:</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
-                {(Object.entries(EMOTION_META) as [EmotionType, (typeof EMOTION_META)[EmotionType]][]).map(([key, meta]) => {
-                  const isActive = lastTestedEmotion?.emotion === key;
-                  return (
-                    <div
-                      key={key}
-                      className={`flex flex-col items-center justify-center p-2 rounded-xl border text-center transition-all ${
-                        isActive
-                          ? 'border-2 border-slate-900 bg-amber-200 shadow-[2px_2px_0px_#0f172a] scale-105'
-                          : 'border-slate-300 bg-white/80 hover:bg-white text-slate-700'
-                      }`}
-                      title={`${meta.vi} — Thú cưng phản ứng: ${meta.reactionState}`}
-                    >
-                      <span className="text-2xl mb-0.5">{meta.emoji}</span>
-                      <span className={`text-[11px] leading-tight line-clamp-1 ${isActive ? 'font-black text-slate-950' : 'font-semibold text-slate-700'}`}>
-                        {meta.vi}
-                      </span>
-                      {isActive && (
-                        <span className="mt-1 px-1.5 py-0.2 bg-slate-950 text-amber-300 rounded text-[9px] font-black">
-                          Đang chọn
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            <label className="md:col-span-4 flex items-center justify-between gap-3 p-3.5 rounded-xl border-2 border-slate-200 bg-slate-50/70 cursor-pointer">
-              <div>
-                <div className="text-xs font-black text-slate-900">Bật Quét Cảm Xúc Định Kỳ</div>
-                <div className="text-[11px] text-slate-500">Thú tự quan tâm & an ủi khi mệt</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={aiEmotionScanEnabled}
-                onChange={e => setAiEmotionScanEnabled(e.target.checked)}
-                className="w-4 h-4 accent-slate-900 cursor-pointer"
-              />
-            </label>
-
-            <div className="md:col-span-8 p-3.5 rounded-xl border-2 border-slate-200 bg-slate-50/70 space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                  <Clock size={13} />
-                  <span>Chu kỳ quét nhanh (Bật 1.5s rồi tắt cam)</span>
-                </label>
-                <span className="text-[11px] font-mono font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200">
-                  {emotionScanInterval < 60 ? `${emotionScanInterval} giây` : `${Math.round(emotionScanInterval / 60)} phút`}
-                </span>
-              </div>
-
-              {/* Fast cycle options as requested by user */}
-              <div className="grid grid-cols-5 gap-1.5">
-                {[
-                  { sec: 15, label: '15s (Siêu nhanh)' },
-                  { sec: 30, label: '30s (Nhanh)' },
-                  { sec: 60, label: '1 phút' },
-                  { sec: 120, label: '2 phút' },
-                  { sec: 300, label: '5 phút (Tiết kiệm)' }
-                ].map(opt => (
-                  <button
-                    key={opt.sec}
-                    type="button"
-                    onClick={() => setEmotionScanInterval(opt.sec)}
-                    className={`py-1.5 px-1 rounded-lg text-[10px] font-bold border transition ${
-                      emotionScanInterval === opt.sec
-                        ? 'bg-teal-500 text-white border-slate-900 shadow-[1px_1px_0px_#000] font-black'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         </section>
 

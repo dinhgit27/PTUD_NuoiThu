@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimationConfig, AnimationState, PetType, ShopItem, UserItem } from '../types';
+import { PixelAuraParticles, PixelHeart, PixelShadow, PixelZzz } from './PixelFx';
 
 export const STATE_FALLBACK: Record<string, string> = {
   YAWNING: 'SLEEPING',
@@ -11,7 +12,7 @@ export const STATE_FALLBACK: Record<string, string> = {
   WALKING: 'IDLE',
 };
 
-function resolveAssetUrl(url?: string | null): string | undefined {
+export function resolveAssetUrl(url?: string | null): string | undefined {
   if (!url) return undefined;
   if (
     typeof window !== 'undefined' &&
@@ -329,6 +330,10 @@ export const PixelPetCanvas: React.FC<PixelPetCanvasProps> = ({
     if (onPetClick) onPetClick();
   };
 
+  const auraEffect = (['HEARTS', 'GLOW', 'SPARKLE'] as const).find(effect =>
+    equippedItems.some(({ item }) => item.effect === effect)
+  );
+
   const getEquippedItemStyle = (slot: UserItem['item']['equipSlot'], itemType: string): React.CSSProperties => {
     const resolvedSlot = slot === 'AUTO'
       ? itemType === 'SKIN' ? 'BODY' : itemType === 'HAT' ? 'HEAD' : 'AURA'
@@ -369,8 +374,8 @@ export const PixelPetCanvas: React.FC<PixelPetCanvasProps> = ({
     >
       {/* Peaceful Zzz bubble when SLEEPING */}
       {currentState === 'SLEEPING' && !speechBubble && (
-        <div className="absolute -top-3 right-1 z-30 select-none pointer-events-none text-xs font-bold text-indigo-400">
-          💤 Zzz...
+        <div className="absolute -top-6 right-0 z-30 select-none pointer-events-none">
+          <PixelZzz px={2} />
         </div>
       )}
 
@@ -386,15 +391,20 @@ export const PixelPetCanvas: React.FC<PixelPetCanvasProps> = ({
       {hearts.map(h => (
         <span
           key={h.id}
-          className="absolute z-30 pointer-events-none text-red-500 font-bold text-sm opacity-90 font-pixel"
+          className="px-fx-float-up absolute z-30 pointer-events-none"
           style={{ left: h.x, top: h.y }}
         >
-          ❤️
+          <PixelHeart px={2} tone="red" />
         </span>
       ))}
 
+      {/* Hạt hào quang pixel theo hiệu ứng trang bị */}
+      {auraEffect && <PixelAuraParticles effect={auraEffect} />}
+
       {/* Pixel Ground Shadow */}
-      <div className="absolute bottom-1 w-20 h-3 bg-slate-900/15 rounded-full pointer-events-none -z-10" />
+      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 pointer-events-none -z-10">
+        <PixelShadow widthPx={80} />
+      </div>
 
       {/* Pixel Canvas */}
       <canvas

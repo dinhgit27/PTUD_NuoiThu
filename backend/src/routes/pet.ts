@@ -1,7 +1,8 @@
 import { Request, Response, Router } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import axios from 'axios';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { requireAuth, requireUser, AuthRequest } from '../middleware/auth';
 import { AIService, resolveGemini31ModelChain } from '../services/aiService';
@@ -10,7 +11,6 @@ import { formatUserPet, formatPetType } from '../utils/jsonHelper';
 import { getJwtSecret } from '../utils/jwt';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 function tryGetUserId(req: Request): string | null {
   const authHeader = req.headers.authorization;
@@ -219,7 +219,7 @@ router.get('/tts', async (req: Request, res: Response) => {
  * Speech-to-Text Proxy powered by Gemini 3.1+ Multimodal Audio Understanding
  * Chuyển giọng nói tiếng Việt (kể cả câu lệnh dài, nhiều mệnh đề, mốc ngày giờ phức tạp & thuật ngữ chuyên môn) thành văn bản chuẩn xác cao.
  */
-router.post('/stt', async (req: Request, res: Response) => {
+router.post('/stt', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { audio, mimeType = 'audio/webm' } = req.body || {};
     if (!audio || typeof audio !== 'string') {

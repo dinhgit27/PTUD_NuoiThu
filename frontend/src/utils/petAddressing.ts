@@ -6,6 +6,8 @@ export const DEFAULT_PET_SELF_NAME = 'em';
 const STORAGE_KEY = 'officepet_addressing';
 const ADDRESSING_EVENT = 'officepet-addressing-change';
 
+export type VoiceDefaultMusicMode = 'LOFI_YOUTUBE' | 'FAVORITES' | 'WEB_BGM';
+
 export interface PetAddressingConfig {
   callName: string;
   ttsCallName: string;
@@ -19,6 +21,16 @@ export interface PetAddressingConfig {
   dndEndTime: string;
   aiEmotionScanEnabled: boolean;
   emotionScanInterval: number; // in seconds (15, 30, 60, 120, 300)
+  // Per-category Voice Command Settings (ordered 1 -> 2 -> 3 -> 4)
+  voiceNavEnabled: boolean;
+  voiceScheduleEnabled: boolean;
+  voiceDefaultPomodoroMinutes: number;
+  voiceAutoCountdownOnSchedule: boolean;
+  voiceMusicEnabled: boolean;
+  voiceDefaultMusicMode: VoiceDefaultMusicMode;
+  voiceCustomSongAutoPlay: boolean;
+  voiceFavMusicGenre: string;
+  voicePetActionEnabled: boolean;
 }
 
 export const DEFAULT_ADDRESSING_CONFIG: PetAddressingConfig = {
@@ -33,7 +45,16 @@ export const DEFAULT_ADDRESSING_CONFIG: PetAddressingConfig = {
   dndStartTime: '',
   dndEndTime: '',
   aiEmotionScanEnabled: false,
-  emotionScanInterval: 30
+  emotionScanInterval: 30,
+  voiceNavEnabled: true,
+  voiceScheduleEnabled: true,
+  voiceDefaultPomodoroMinutes: 25,
+  voiceAutoCountdownOnSchedule: true,
+  voiceMusicEnabled: true,
+  voiceDefaultMusicMode: 'LOFI_YOUTUBE',
+  voiceCustomSongAutoPlay: true,
+  voiceFavMusicGenre: 'Lo-fi Hip Hop',
+  voicePetActionEnabled: true
 };
 
 export function sanitizeAddressingTerm(raw: unknown, fallback: string, maxLen = 30): string {
@@ -75,6 +96,14 @@ function normalizeTimeStr(raw: unknown): string {
 function normalizeConfig(input?: Partial<PetAddressingConfig> | null): PetAddressingConfig {
   const rawVol = Number(input?.voiceVolume);
   const voiceVolume = Number.isFinite(rawVol) ? Math.min(1, Math.max(0.2, rawVol)) : 1;
+  const rawPomo = Number(input?.voiceDefaultPomodoroMinutes);
+  const voiceDefaultPomodoroMinutes = Number.isFinite(rawPomo)
+    ? Math.min(180, Math.max(5, Math.round(rawPomo)))
+    : 25;
+  const rawMusicMode = input?.voiceDefaultMusicMode;
+  const voiceDefaultMusicMode: VoiceDefaultMusicMode =
+    rawMusicMode === 'FAVORITES' || rawMusicMode === 'WEB_BGM' ? rawMusicMode : 'LOFI_YOUTUBE';
+
   return {
     callName: sanitizeAddressingTerm(input?.callName, DEFAULT_PET_CALL_NAME, 30),
     ttsCallName: sanitizeOptionalTtsTerm(input?.ttsCallName, 40),
@@ -89,7 +118,22 @@ function normalizeConfig(input?: Partial<PetAddressingConfig> | null): PetAddres
     aiEmotionScanEnabled: input?.aiEmotionScanEnabled !== undefined ? Boolean(input.aiEmotionScanEnabled) : false,
     emotionScanInterval: Number.isFinite(Number(input?.emotionScanInterval))
       ? Math.min(600, Math.max(10, Math.round(Number(input?.emotionScanInterval))))
-      : 30
+      : 30,
+    voiceNavEnabled: input?.voiceNavEnabled !== undefined ? Boolean(input.voiceNavEnabled) : true,
+    voiceScheduleEnabled: input?.voiceScheduleEnabled !== undefined ? Boolean(input.voiceScheduleEnabled) : true,
+    voiceDefaultPomodoroMinutes,
+    voiceAutoCountdownOnSchedule:
+      input?.voiceAutoCountdownOnSchedule !== undefined ? Boolean(input.voiceAutoCountdownOnSchedule) : true,
+    voiceMusicEnabled: input?.voiceMusicEnabled !== undefined ? Boolean(input.voiceMusicEnabled) : true,
+    voiceDefaultMusicMode,
+    voiceCustomSongAutoPlay:
+      input?.voiceCustomSongAutoPlay !== undefined ? Boolean(input.voiceCustomSongAutoPlay) : true,
+    voiceFavMusicGenre: sanitizeAddressingTerm(
+      input?.voiceFavMusicGenre,
+      DEFAULT_ADDRESSING_CONFIG.voiceFavMusicGenre,
+      40
+    ),
+    voicePetActionEnabled: input?.voicePetActionEnabled !== undefined ? Boolean(input.voicePetActionEnabled) : true
   };
 }
 
@@ -153,6 +197,7 @@ export function extractAddressingFromUser(user?: User | null): PetAddressingConf
     quietMode: user?.preference?.quietMode ?? addr.quietMode ?? false,
     dndStartTime: user?.preference?.dndStartTime || addr.dndStartTime || '',
     dndEndTime: user?.preference?.dndEndTime || addr.dndEndTime || '',
+    voiceFavMusicGenre: user?.preference?.favMusicGenre || addr.voiceFavMusicGenre || 'Lo-fi Hip Hop',
     aiEmotionScanEnabled: addr.aiEmotionScanEnabled !== undefined ? Boolean(addr.aiEmotionScanEnabled) : false,
     emotionScanInterval: addr.emotionScanInterval !== undefined ? Number(addr.emotionScanInterval) : 30
   });

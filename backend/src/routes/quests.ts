@@ -20,6 +20,42 @@ router.get('/', requireAuth, async (req: AuthRequest, res: Response) => {
 });
 
 /**
+ * GET /api/quests/milestones
+ * Lấy trạng thái 4 Mốc Thưởng nhiệm vụ trong ngày & tổng EXP đã nhận
+ */
+router.get('/milestones', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const data = await QuestService.getMilestonesForUser(userId);
+    res.json(data);
+  } catch (error: any) {
+    console.error('Get quest milestones error:', error);
+    res.status(500).json({ error: 'Không thể tải trạng thái mốc thưởng.', details: error.message });
+  }
+});
+
+/**
+ * POST /api/quests/milestones/:tier/claim
+ * Nhận thưởng mốc nhiệm vụ (1..4) trong ngày
+ */
+router.post('/milestones/:tier/claim', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const tier = Number.parseInt(req.params.tier, 10);
+    const result = await QuestService.claimMilestone(userId, tier);
+
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+
+    res.status(result.status || 200).json(result.data);
+  } catch (error: any) {
+    console.error('Claim quest milestone error:', error);
+    res.status(500).json({ error: 'Không thể nhận thưởng mốc nhiệm vụ.', details: error.message });
+  }
+});
+
+/**
  * POST /api/quests/:id/claim
  * Nhận phần thưởng cho nhiệm vụ đã hoàn thành
  */

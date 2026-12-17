@@ -7,8 +7,25 @@ import { playTtsSpeech, stopTtsSpeech, onTtsStateChange, isTtsSpeaking } from '.
 import { capitalizeStart, formatAddressing, getActiveAddressing, isSoundAllowed, subscribeAddressing } from '../utils/petAddressing';
 import { appendCalendarTasksFromVoiceOrAI } from './WorkCalendar';
 import { ScheduledCalendarTaskMeta } from './PomodoroTimer';
+import {
+  parseMusicVoiceIntent,
+  parsePageNavigationIntent,
+  parseScheduleAndTimerIntent,
+  shouldDeferToAIReasoning
+} from '../utils/voiceCommandProcessor';
 
-export type NavTab = 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS' | 'SETTINGS' | 'ADMIN';
+export type NavTab =
+  | 'PET'
+  | 'SHOP'
+  | 'GARDEN'
+  | 'FOCUS'
+  | 'AI_CHAT'
+  | 'MUSIC'
+  | 'LEADERBOARD'
+  | 'QUESTS'
+  | 'PROFILE'
+  | 'SETTINGS'
+  | 'ADMIN';
 export type RoomTheme = 'cafe' | 'garden' | 'office' | 'beach' | 'room';
 export type ModalTarget = 'FRIENDS' | 'GUIDE' | 'BREATHING' | 'PET_SELECTOR';
 
@@ -18,19 +35,6 @@ export interface VoiceTimerExtraOptions {
   noteText?: string;
   pomodoroMode?: 'STRICT' | 'RELAXED';
   calendarTask?: ScheduledCalendarTaskMeta;
-}
-
-/**
- * Phát hiện các câu lệnh phức tạp (nhiều mệnh đề, lập lịch kèm ghi chú, điều phối nhiều tác vụ, hoặc câu hỏi tư duy phân tích)
- * để chuyển thẳng vào bộ não suy luận sâu Gemini 3.1 Pro thay vì bắt từ khóa đơn lẻ.
- */
-function isComplexVoiceCommand(cmd: string): boolean {
-  const clean = cmd.toLowerCase().trim();
-  const wordCount = clean.split(/\s+/).filter(Boolean).length;
-  if (wordCount >= 9) return true;
-  return /\b(rồi|sau đó|xong rồi|đồng thời|kết hợp|cùng với|kèm theo|tiếp theo|với ghi chú|lời nhắc|ghi chú là|ghi vào lịch|thêm vào lịch|lên lịch|đặt lịch|tạo lịch|cuốn lịch|lịch làm việc|lịch trình|phân tích|tư duy|giải thích|tại sao|vì sao|như thế nào|làm thế nào|làm sao|tư vấn|lập kế hoạch|chia thời gian|sắp xếp|so sánh|chiến lược|nếu|nhưng)\b/i.test(
-    clean
-  );
 }
 
 interface VoiceAssistantProps {
@@ -355,6 +359,20 @@ export function isPetSelfEcho(rawText: string): boolean {
     'bật nhạc lofi thư giãn',
     'đang phát bài',
     'em mở bài',
+    'mở trang cửa hàng cho đại ca',
+    'mở trang nhiệm vụ cho đại ca',
+    'mở trang bảng xếp hạng cho đại ca',
+    'mở trang phòng chung và khu vườn',
+    'mở trang lịch làm việc cho đại ca',
+    'mở trang đồng hồ pomodoro cho đại ca',
+    'mở trang trợ lý ai cho đại ca',
+    'mở trang nhạc cho đại ca',
+    'mở trang cá nhân cho đại ca',
+    'mở trang cài đặt cho đại ca',
+    'về trang phòng thú cưng',
+    'đã ghi vào lịch làm việc',
+    'đã cài lịch',
+    'đang tắt trong phần cài đặt',
     'nhìn xa sáu mét trong hai mươi giây',
     'duỗi vai vươn mình một chút',
     'hiện tại em đang ở cấp'
@@ -439,331 +457,6 @@ function isIncompleteCommandPrefix(cmd: string): boolean {
     'cho tôi xem'
   ];
   return incompletePrefixes.includes(cleaned);
-}
-
-// Detect commands asking Any to find/join a hot room by topic (e.g. "any hãy vào phòng chủ đề làm việc", "vào phòng làm việc đang hot")
-function detectHotRoomCommand(
-  cmd: string
-): { topic: 'WORK' | 'STUDY' | 'CHILL' | 'CREATIVE' | 'SOCIAL'; label: string } | null {
-  const lower = cmd.toLowerCase().trim();
-
-  // Do not intercept personal pet room background switches unless "chủ đề" or "hot" or "like" is explicitly mentioned
-  const isPersonalBgOnly =
-    !lower.includes('chủ đề') &&
-    !lower.includes('hot') &&
-    !lower.includes('nhiều like') &&
-    (lower.includes('quán cafe') ||
-      lower.includes('quán cà phê') ||
-      lower.includes('vườn xuân') ||
-      lower.includes('góc zen') ||
-      lower.includes('bãi biển') ||
-      lower.includes('trong nhà') ||
-      lower.includes('sàn gỗ') ||
-      lower.includes('phòng thú cưng') ||
-      lower.includes('về phòng') ||
-      lower.includes('về nhà'));
-
-  if (isPersonalBgOnly) return null;
-
-  const hasRoomIntent =
-    lower.includes('phòng chủ đề') ||
-    lower.includes('chủ đề làm việc') ||
-    lower.includes('chủ đề học') ||
-    lower.includes('chủ đề thư giãn') ||
-    lower.includes('chủ đề sáng tạo') ||
-    lower.includes('chủ đề giao lưu') ||
-    lower.includes('vào phòng') ||
-    lower.includes('tìm phòng') ||
-    lower.includes('kiếm phòng') ||
-    lower.includes('qua phòng') ||
-    lower.includes('chuyển phòng') ||
-    lower.includes('tham gia phòng') ||
-    lower.includes('mở phòng') ||
-    lower.includes('phòng làm việc') ||
-    lower.includes('phòng học tập') ||
-    lower.includes('phòng học bài') ||
-    lower.includes('phòng thư giãn') ||
-    lower.includes('phòng sáng tạo') ||
-    lower.includes('phòng giao lưu') ||
-    lower.includes('phòng đang hot') ||
-    lower.includes('phòng hot') ||
-    lower.includes('phòng nhiều like');
-
-  if (!hasRoomIntent) return null;
-
-  if (
-    lower.includes('học tập') ||
-    lower.includes('học bài') ||
-    lower.includes('ôn thi') ||
-    lower.includes('đọc sách') ||
-    lower.includes('nghiên cứu') ||
-    lower.includes('study')
-  ) {
-    return { topic: 'STUDY', label: 'Học tập & Nghiên cứu' };
-  }
-
-  if (
-    lower.includes('thư giãn') ||
-    lower.includes('chill') ||
-    lower.includes('nghỉ ngơi') ||
-    lower.includes('giải lao')
-  ) {
-    return { topic: 'CHILL', label: 'Thư giãn & Lofi Chill' };
-  }
-
-  if (
-    lower.includes('sáng tạo') ||
-    lower.includes('thiết kế') ||
-    lower.includes('ý tưởng') ||
-    lower.includes('art') ||
-    lower.includes('design')
-  ) {
-    return { topic: 'CREATIVE', label: 'Sáng tạo & Ý tưởng' };
-  }
-
-  if (
-    lower.includes('giao lưu') ||
-    lower.includes('kết bạn') ||
-    lower.includes('tán gẫu') ||
-    lower.includes('trò chuyện') ||
-    lower.includes('chém gió') ||
-    lower.includes('cộng đồng')
-  ) {
-    return { topic: 'SOCIAL', label: 'Giao lưu & Kết bạn' };
-  }
-
-  if (
-    lower.includes('làm việc') ||
-    lower.includes('công việc') ||
-    lower.includes('code') ||
-    lower.includes('lập trình') ||
-    lower.includes('văn phòng') ||
-    lower.includes('tập trung') ||
-    lower.includes('deadline') ||
-    lower.includes('dự án') ||
-    lower.includes('work') ||
-    lower.includes('chủ đề') ||
-    lower.includes('đang hot') ||
-    lower.includes('phòng hot') ||
-    lower.includes('nhiều like') ||
-    lower.includes('top')
-  ) {
-    return { topic: 'WORK', label: 'Làm việc & Tập trung' };
-  }
-
-  return null;
-}
-
-// Parse Vietnamese spoken numbers or digits for timer minutes (e.g. "15 phút", "mười lăm phút")
-function extractMinutesFromCommand(cmd: string): number | null {
-  const digitMatch = cmd.match(/(\d+)\s*(?:phút|p|tiếng|giờ)?/);
-  if (digitMatch) {
-    const val = parseInt(digitMatch[1], 10);
-    if (cmd.includes('tiếng') || (cmd.includes('giờ') && !cmd.includes('hẹn giờ'))) {
-      return Math.min(180, val * 60);
-    }
-    if (val >= 1 && val <= 180) return val;
-  }
-
-  const wordMap: Array<[string, number]> = [
-    ['một tiếng rưỡi', 90],
-    ['hai tiếng', 120],
-    ['một tiếng', 60],
-    ['nửa tiếng', 30],
-    ['chín mươi', 90],
-    ['sáu mươi', 60],
-    ['năm mươi', 50],
-    ['bốn mươi lăm', 45],
-    ['bốn lăm', 45],
-    ['bốn mươi', 40],
-    ['ba mươi lăm', 35],
-    ['ba lăm', 35],
-    ['ba mươi', 30],
-    ['hai mươi lăm', 25],
-    ['hai lăm', 25],
-    ['hai mươi', 20],
-    ['mười lăm', 15],
-    ['mười hai', 12],
-    ['mười', 10],
-    ['chín', 9],
-    ['tám', 8],
-    ['bảy', 7],
-    ['sáu', 6],
-    ['năm', 5],
-    ['bốn', 4],
-    ['ba', 3],
-    ['hai', 2],
-    ['một', 1]
-  ];
-
-  for (const [word, mins] of wordMap) {
-    if (cmd.includes(word)) {
-      return mins;
-    }
-  }
-  return null;
-}
-
-// Parse clock-time alarm commands like "cài 3h chiều báo tôi" -> { time24: "15:00", hour24: 15, minute: 0, label: "Báo thức 15:00 (3h chiều)" }
-function extractClockAlarmFromCommand(
-  cmd: string
-): { time24: string; hour24: number; minute: number; label: string } | null {
-  // Do not treat pure countdown phrases like "5 phút" or "1 tiếng" (without "giờ"/"h" clock time) as clock alarms
-  if (cmd.includes('tiếng') || cmd.includes('đếm ngược')) return null;
-
-  let normalized = cmd.toLowerCase();
-  // Remove verb phrases containing "giờ" so they don't confuse hour extraction
-  normalized = normalized
-    .replace(/hẹn\s+giờ/g, 'hẹn')
-    .replace(/cài\s+giờ/g, 'cài')
-    .replace(/đặt\s+giờ/g, 'đặt')
-    .replace(/bấm\s+giờ/g, 'bấm');
-
-  // Convert Vietnamese spoken number words before "giờ" into digits
-  const spokenHourMap: Array<[RegExp, string]> = [
-    [/\bhai\s+mươi\s+ba\s+giờ/g, '23 giờ'],
-    [/\bhai\s+mươi\s+hai\s+giờ/g, '22 giờ'],
-    [/\bhai\s+mươi\s+mốt\s+giờ/g, '21 giờ'],
-    [/\bhai\s+mươi\s+giờ/g, '20 giờ'],
-    [/\bmười\s+chín\s+giờ/g, '19 giờ'],
-    [/\bmười\s+tám\s+giờ/g, '18 giờ'],
-    [/\bmười\s+bảy\s+giờ/g, '17 giờ'],
-    [/\bmười\s+sáu\s+giờ/g, '16 giờ'],
-    [/\bmười\s+lăm\s+giờ/g, '15 giờ'],
-    [/\bmười\s+bốn\s+giờ/g, '14 giờ'],
-    [/\bmười\s+ba\s+giờ/g, '13 giờ'],
-    [/\bmười\s+hai\s+giờ/g, '12 giờ'],
-    [/\bmười\s+một\s+giờ/g, '11 giờ'],
-    [/\bmười\s+giờ/g, '10 giờ'],
-    [/\bchín\s+giờ/g, '9 giờ'],
-    [/\btám\s+giờ/g, '8 giờ'],
-    [/\bbảy\s+giờ/g, '7 giờ'],
-    [/\bsáu\s+giờ/g, '6 giờ'],
-    [/\bnăm\s+giờ/g, '5 giờ'],
-    [/\bbốn\s+giờ/g, '4 giờ'],
-    [/\bba\s+giờ/g, '3 giờ'],
-    [/\bhai\s+giờ/g, '2 giờ'],
-    [/\bmột\s+giờ/g, '1 giờ']
-  ];
-  for (const [regex, replacement] of spokenHourMap) {
-    normalized = normalized.replace(regex, replacement);
-  }
-
-  // Match patterns like "3h", "3 giờ", "3h30", "3 giờ 15", "3 giờ rưỡi", "15:00", "15h"
-  const match = normalized.match(/\b(\d{1,2})\s*(?:giờ|h|:)\s*(?:(\d{1,2})\s*(?:phút|p)?|(rưỡi))?/);
-  if (!match) return null;
-
-  let hour = parseInt(match[1], 10);
-  const minute = match[3] === 'rưỡi' ? 30 : match[2] ? parseInt(match[2], 10) : 0;
-
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
-
-  const hasAfternoonEvening = /\b(chiều|tối|đêm)\b/.test(normalized);
-  const hasMorning = /\b(sáng|khuya)\b/.test(normalized);
-  const hasNoon = /\b(trưa)\b/.test(normalized);
-
-  if (hasAfternoonEvening && hour >= 1 && hour <= 11) {
-    hour += 12; // e.g., 3h chiều -> 15:00, 8h tối -> 20:00
-  } else if (hasNoon && hour >= 1 && hour <= 2) {
-    hour += 12; // e.g., 1h trưa -> 13:00
-  } else if (!hasMorning && hour >= 1 && hour <= 6) {
-    // When user says "3h báo tôi" or "cài 3 giờ báo tôi" without "sáng", default to afternoon 15:00
-    hour += 12;
-  }
-
-  const time24 = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-  const periodLabel =
-    hasAfternoonEvening || hour >= 13
-      ? `${hour > 12 ? hour - 12 : hour}h${minute > 0 ? minute : ''} chiều/tối`
-      : `${hour}h${minute > 0 ? minute : ''} sáng`;
-
-  return {
-    time24,
-    hour24: hour,
-    minute,
-    label: `Báo thức ${time24} (${periodLabel})`
-  };
-}
-
-// Strictly extract song title ONLY when the command explicitly contains music/song nouns ("bài hát", "bài", "nhạc", "ca khúc")
-function extractSongQuery(cmd: string): string | null {
-  // Never extract a song if the command mentions non-music web features
-  const nonMusicFeatures = [
-    'cửa hàng',
-    'shop',
-    'sóp',
-    'xóp',
-    'mua đồ',
-    'mua sắm',
-    'nhiệm vụ',
-    'xếp hạng',
-    'phòng chung',
-    'khu vườn',
-    'phòng chủ đề',
-    'phòng làm việc',
-    'phòng học tập',
-    'phòng thư giãn',
-    'phòng sáng tạo',
-    'phòng giao lưu',
-    'vào phòng',
-    'tìm phòng',
-    'quán cafe',
-    'quán cà phê',
-    'vườn xuân',
-    'góc zen',
-    'bãi biển',
-    'trong nhà',
-    'sàn gỗ',
-    'pomodoro',
-    'momodo',
-    'hẹn giờ',
-    'đếm ngược',
-    'hít thở',
-    'tập thở',
-    'bạn bè',
-    'hướng dẫn',
-    'trợ lý',
-    'yêu thích',
-    'playlist',
-    'play list',
-    'lây lít',
-    'danh sách',
-    'lịch sử'
-  ];
-  if (nonMusicFeatures.some(w => cmd.includes(w))) {
-    return null;
-  }
-
-  const patterns = [
-    /(?:mở|bật|phát|nghe|tìm|chơi|đổi|chuyển)\s+(?:sang\s+|qua\s+)?(?:cho\s+(?:tôi|mình|anh|chị|em|bạn|chủ\s*nhân)\s+)?(?:nghe\s+)?(?:bài\s+hát|bài\s+nhạc|bản\s+nhạc|ca\s+khúc|bài|nhạc)\s+(.+)/i,
-    /(?:cho\s+(?:tôi|mình|anh|chị|em|chủ\s*nhân)\s+nghe)\s+(?:bài\s+hát|bài\s+nhạc|bài|nhạc)\s+(.+)/i,
-    /^(?:bài\s+hát|bài\s+nhạc|ca\s+khúc)\s+(.+)/i
-  ];
-
-  const genericNextPrevWords = [
-    'khác',
-    'khác đi',
-    'mới',
-    'tiếp',
-    'tiếp theo',
-    'kế tiếp',
-    'sau',
-    'trước',
-    'cũ'
-  ];
-
-  for (const regex of patterns) {
-    const match = cmd.match(regex);
-    if (match && match[1]) {
-      const cleaned = match[1]
-        .replace(/\b(nha|nhé|đi|với|ạ|nào|luôn|cho\s+tôi|cho\s+mình)\b$/gi, '')
-        .trim();
-      if (cleaned.length >= 2 && !genericNextPrevWords.includes(cleaned.toLowerCase())) {
-        return cleaned;
-      }
-    }
-  }
-  return null;
 }
 
 // Play retro 8-bit sound effect using Web Audio API (reusing singleton AudioContext to prevent renderer errors)
@@ -1314,130 +1007,312 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         return true;
       }
 
-      // Lệnh khẩn cấp tắt chuông báo thức ưu tiên phản xạ ngay 0ms
+      // Lệnh khẩn cấp tắt chuông báo thức ưu tiên phản xạ ngay 0ms (luôn hoạt động kể cả khi đang khóa mục)
       if (['tắt chuông', 'dừng chuông', 'tắt báo thức', 'ngừng chuông'].includes(cleanedGreeting)) {
         onStartTimer(0, false, 'STOP_ALARM');
-        onSpeechBubble('Em đã tắt nhạc chuông báo thức cho đại ca rồi ạ!');
-        confirmSuccess('Tắt chuông báo thức', 'Dạ, em đã tắt chuông báo thức cho đại ca rồi ạ!');
+        onSpeechBubble('Em đã tắt nhạc chuông báo thức cho {call} rồi ạ!');
+        confirmSuccess('Tắt chuông báo thức', 'Dạ, {self} đã tắt chuông báo thức cho {call} rồi ạ!');
         return true;
       }
 
-      // CÂU LỆNH PHỨC TẠP / ĐA TÁC VỤ / LÊN LỊCH KÈM GHI CHÚ / TƯ DUY PHÂN TÍCH -> Chuyển thẳng cho Gemini 3.1 Pro Thinking!
-      if (isComplexVoiceCommand(cmd)) {
+      // Chỉ nhường cho Gemini 3.1 Pro khi thực sự là câu ghép nhiều hành động liên hoàn ("... rồi sau đó ...") hoặc câu hỏi phân tích học thuật
+      if (shouldDeferToAIReasoning(rawCommand)) {
         return false;
       }
 
-      // =========================================================================
-      // 1. STOP MUSIC / RESUME BACKGROUND MUSIC ("tắt nhạc", "kêu tắt nhạc", "dừng phát", "bật nhạc nền")
-      // =========================================================================
-      const isStopMusicCmd =
-        matchesAny(cmd, [
-          'tắt nhạc',
-          'tắc nhạc',
-          'dừng nhạc',
-          'ngừng nhạc',
-          'ngưng nhạc',
-          'tắt bài',
-          'tắc bài',
-          'dừng bài',
-          'ngừng bài',
-          'tắt bài hát',
-          'dừng bài hát',
-          'dừng phát',
-          'ngừng phát',
-          'ngưng phát',
-          'tắt youtube',
-          'dừng youtube',
-          'tắt loa',
-          'tắt tiếng',
-          'tắt âm thanh',
-          'đừng hát',
-          'đừng phát',
-          'thôi hát',
-          'nghỉ hát',
-          'dẹp nhạc',
-          'im lặng',
-          'yên lặng',
-          'im đi',
-          'kêu tắt nhạc',
-          'bảo tắt nhạc',
-          'tắt nhạc đi'
-        ]) ||
-        /\b(kêu|bảo|cho|yêu cầu)?\s*(tắt|dừng|ngừng|ngưng|dẹp|nghỉ|hủy|thôi)\s+(phát\s+)?(nhạc|bài|bài hát|loa|youtube|audio|âm thanh)\b/i.test(cmd);
-
-      if (isStopMusicCmd) {
-        onStopMusic();
-        onSpeechBubble('Em đã tắt nhạc cho đại ca rồi ạ!');
-        confirmSuccess('Đã tắt nhạc', 'Dạ, em đã tắt nhạc cho đại ca rồi ạ!');
-        return true;
-      }
-
-      const isResumeMusicCmd =
-        matchesAny(cmd, [
-          'bật nhạc nền',
-          'mở nhạc nền',
-          'tiếp tục nhạc',
-          'phát nhạc nền',
-          'bật lại nhạc',
-          'mở lại nhạc',
-          'tiếp tục phát',
-          'phát tiếp',
-          'nghe tiếp',
-          'kêu bật nhạc',
-          'bảo bật nhạc'
-        ]) ||
-        /\b(bật|mở|tiếp tục|phát)\s+(lại\s+)?(nhạc nền|nhạc|bài hát)\b/i.test(cmd);
-
-      if (isResumeMusicCmd) {
-        onResumeBgm();
-        onSpeechBubble('Em đã bật lại nhạc nền thư giãn cho đại ca!');
-        confirmSuccess('Bật nhạc nền Web', 'Dạ, em đã bật lại nhạc nền cho đại ca rồi ạ!');
-        return true;
-      }
+      const curAddr = getActiveAddressing();
 
       // =========================================================================
-      // 1.1 DESKTOP PET CONTROLS & WIDGET MANAGEMENT
+      // ƯU TIÊN SỐ 1 (TRƯỚC TIÊN): RA LỆNH MỞ TỪNG TRANG & CỬA SỔ ĐIỀU HƯỚNG
       // =========================================================================
-      if (
-        matchesAny(cmd, [
-          'mở web',
-          'mở trang web',
-          'mở dashboard',
-          'mở bảng điều khiển',
-          'mở ứng dụng',
-          'hiện web',
-          'hiện dashboard',
-          'vào web',
-          'vào app',
-          'hiện bảng điều khiển'
-        ])
-      ) {
-        onShowDashboard?.();
-        onSpeechBubble('Em đã mở bảng điều khiển Web cho đại ca rồi ạ!');
-        confirmSuccess('Mở Dashboard Web', 'Dạ, em đã mở bảng điều khiển Web cho đại ca rồi ạ!');
-        return true;
+      const navIntent = parsePageNavigationIntent(rawCommand);
+      if (navIntent) {
+        const isOpeningSettings = navIntent.kind === 'TAB' && navIntent.tab === 'SETTINGS';
+        if (!curAddr.voiceNavEnabled && !isOpeningSettings) {
+          onSpeechBubble('⚙️ Mục 1 (Ra lệnh mở từng trang) đang tắt trong Cài đặt. {Call} nói "Mở cài đặt" để bật lại nhé!');
+          confirmSuccess(
+            'Mục mở trang đang tắt',
+            'Dạ {call} ơi, mục ra lệnh mở từng trang đang tắt trong phần cài đặt ạ!'
+          );
+          return true;
+        }
+
+        if (navIntent.kind === 'WINDOW') {
+          if (navIntent.action === 'SHOW_DASHBOARD') {
+            onShowDashboard?.();
+            onSpeechBubble('Em đã mở bảng điều khiển Web cho {call} rồi ạ!');
+            confirmSuccess('Mở Dashboard Web', 'Dạ, {self} đã mở bảng điều khiển Web cho {call} rồi ạ!');
+          } else if (navIntent.action === 'HIDE_PET') {
+            onHideDesktopPet?.();
+            onSpeechBubble('Em tạm ẩn đây ạ! Cần {self} {call} nhấn Ctrl+Shift+P nhé!');
+            confirmSuccess('Ẩn thú cưng Desktop', 'Dạ, {self} tạm ẩn để {call} tập trung làm việc ạ!');
+          } else if (navIntent.action === 'OPEN_MENU') {
+            onOpenMenu?.();
+            onSpeechBubble('Em đã mở thanh Menu nhanh cho {call} rồi ạ! ✨');
+            confirmSuccess('Mở Menu nhanh');
+          } else if (navIntent.action === 'CLOSE_PANEL') {
+            onClosePanel?.();
+            onSpeechBubble('Em đã thu gọn các bảng điều khiển cho {call} rồi ạ!');
+            confirmSuccess('Thu gọn bảng');
+          }
+          return true;
+        }
+
+        if (navIntent.kind === 'HOT_ROOM') {
+          onSpeechBubble(`🔥 Đang tìm phòng chủ đề "${navIntent.topicLabel}" nhiều Like nhất cho {call}...`);
+          confirmSuccess(
+            `Vào phòng HOT: ${navIntent.topicLabel}`,
+            `Dạ {call}! Để {self} tìm phòng chủ đề ${navIntent.topicLabel} đang hot nhất và đưa {call} vào ngay ạ!`
+          );
+          if (onJoinHotRoom) {
+            void onJoinHotRoom(navIntent.topic, cmd);
+          } else {
+            void (async () => {
+              try {
+                const res = await api.joinHotDepartment(navIntent.topic, cmd);
+                await onMembershipChange?.();
+                onNavigate('GARDEN');
+                if (res.data?.message) {
+                  onSpeechBubble(`🔥 ${res.data.message}`);
+                }
+              } catch {
+                onNavigate('GARDEN');
+              }
+            })();
+          }
+          return true;
+        }
+
+        if (navIntent.kind === 'TAB') {
+          onNavigate(navIntent.tab, navIntent.focusView);
+          onSpeechBubble(navIntent.bubble);
+          confirmSuccess(navIntent.label, navIntent.speech);
+          return true;
+        }
+
+        if (navIntent.kind === 'MODAL') {
+          onOpenModal(navIntent.modal);
+          onSpeechBubble(navIntent.bubble);
+          confirmSuccess(navIntent.label, navIntent.speech);
+          return true;
+        }
       }
 
-      if (
-        matchesAny(cmd, [
-          'ẩn đi',
-          'giấu mình',
-          'ẩn pet',
-          'tạm ẩn',
-          'thu pet lại',
-          'thu thú cưng',
-          'ẩn khỏi màn hình',
-          'trốn đi',
-          'tạm biệt pet',
-          'tắt desktop pet'
-        ])
-      ) {
-        onHideDesktopPet?.();
-        onSpeechBubble('Em tạm ẩn đây ạ! Cần em đại ca nhấn Ctrl+Shift+P nhé!');
-        confirmSuccess('Ẩn thú cưng Desktop', 'Dạ, em tạm ẩn để đại ca tập trung làm việc ạ!');
-        return true;
+      // =========================================================================
+      // ƯU TIÊN SỐ 2 (TIẾP THEO): CÀI LỊCH, HẸN LỊCH & HẸN GIỜ ĐỒNG HỒ
+      // =========================================================================
+      const scheduleIntent = parseScheduleAndTimerIntent(rawCommand, curAddr);
+      if (scheduleIntent) {
+        if (!curAddr.voiceScheduleEnabled && scheduleIntent.kind !== 'TIMER_CONTROL') {
+          onSpeechBubble('⚙️ Mục 2 (Cài lịch & Hẹn lịch) đang tắt trong Cài đặt ạ!');
+          confirmSuccess(
+            'Mục cài lịch đang tắt',
+            'Dạ {call} ơi, mục cài lịch và hẹn lịch đang tắt trong phần cài đặt ạ!'
+          );
+          return true;
+        }
+
+        if (scheduleIntent.kind === 'TIMER_CONTROL') {
+          const op = scheduleIntent.operation;
+          onStartTimer(curAddr.voiceDefaultPomodoroMinutes || 25, false, op);
+          if (op === 'STOP_ALARM') {
+            onSpeechBubble('Em đã tắt nhạc chuông báo thức cho {call} rồi ạ!');
+            confirmSuccess('Tắt chuông báo thức', 'Dạ, {self} đã tắt chuông báo thức cho {call} rồi ạ!');
+          } else if (op === 'PAUSE') {
+            onSpeechBubble('Em đã tạm dừng đồng hồ hẹn giờ cho {call}!');
+            confirmSuccess('Tạm dừng hẹn giờ', 'Dạ, {self} đã tạm dừng đồng hồ hẹn giờ ạ!');
+          } else if (op === 'RESUME') {
+            onSpeechBubble('Em đã tiếp tục chạy đồng hồ hẹn giờ cho {call}!');
+            confirmSuccess('Tiếp tục hẹn giờ', 'Dạ, {self} tiếp tục chạy đồng hồ hẹn giờ cho {call} ạ!');
+          } else {
+            onSpeechBubble('Em đã đặt lại đồng hồ hẹn giờ!');
+            confirmSuccess('Đặt lại hẹn giờ', 'Dạ, {self} đã đặt lại đồng hồ hẹn giờ ạ!');
+          }
+          return true;
+        }
+
+        if (scheduleIntent.kind === 'CALENDAR_ADD') {
+          const { task } = scheduleIntent;
+          const created = appendCalendarTasksFromVoiceOrAI([
+            {
+              date: task.date,
+              time: task.time,
+              title: task.title,
+              note: task.note,
+              tag: task.tag
+            }
+          ]);
+          const createdTaskId = created[0]?.id;
+          const timePart = task.time ? ` lúc ${task.time}` : '';
+          const notePart = task.note ? ` (Ghi chú: ${task.note})` : '';
+
+          if (task.wantsCountdown && task.time && task.exactSeconds && task.targetTimestamp) {
+            onStartTimer(
+              Math.max(1, Math.ceil(task.exactSeconds / 60)),
+              true,
+              'START',
+              task.time,
+              task.note || task.title,
+              {
+                exactSeconds: task.exactSeconds,
+                targetTimestamp: task.targetTimestamp,
+                noteText: task.note || task.title,
+                calendarTask: {
+                  taskId: createdTaskId,
+                  taskTitle: task.title,
+                  scheduledTime: task.time,
+                  scheduledDate: task.date
+                }
+              }
+            );
+            onSpeechBubble(
+              `📅 Đã cài lịch ${task.dateLabel}${timePart}: "${task.title}"${notePart} & bật đếm ngược nhắc giờ!`
+            );
+            confirmSuccess(
+              `Cài lịch & Đếm ngược: ${task.title} (${task.time})`,
+              `Dạ, {self} đã cài lịch ${task.dateLabel}${timePart} nội dung ${task.title} và bật đồng hồ đếm ngược cho {call} rồi ạ!`
+            );
+          } else {
+            onNavigate('FOCUS', 'CALENDAR');
+            onSpeechBubble(`📅 Đã ghi vào lịch ${task.dateLabel}${timePart}: "${task.title}"${notePart}!`);
+            confirmSuccess(
+              `Đã cài lịch: ${task.title} (${task.dateLabel}${timePart})`,
+              `Dạ, {self} đã ghi vào lịch làm việc ${task.dateLabel}${timePart} nội dung ${task.title} cho {call} rồi ạ!`
+            );
+          }
+          return true;
+        }
+
+        if (scheduleIntent.kind === 'CLOCK_ALARM') {
+          onStartTimer(0, false, 'SET_CLOCK_ALARM', scheduleIntent.time24, scheduleIntent.label);
+          const minuteSpeech = scheduleIntent.minute > 0 ? ` ${scheduleIntent.minute} phút` : '';
+          onSpeechBubble(
+            `⏰ Đã cài báo thức lúc ${scheduleIntent.time24} cho {call}! Đúng ${scheduleIntent.time24} {self} sẽ báo chuông nhé!`
+          );
+          confirmSuccess(
+            `Đã cài báo thức lúc ${scheduleIntent.time24}`,
+            `Dạ, {self} đã cài báo thức lúc ${scheduleIntent.hour24} giờ${minuteSpeech} cho {call} rồi ạ!`
+          );
+          return true;
+        }
+
+        if (scheduleIntent.kind === 'POMODORO_START') {
+          onStartTimer(scheduleIntent.minutes, true, 'START', undefined, scheduleIntent.note, {
+            pomodoroMode: scheduleIntent.mode,
+            noteText: scheduleIntent.note
+          });
+          onSpeechBubble(
+            `⏱️ Đã bắt đầu hẹn giờ tập trung ${scheduleIntent.minutes} phút! Hết giờ {self} sẽ báo chuông cho {call} nhé!`
+          );
+          confirmSuccess(
+            `Hẹn giờ ${scheduleIntent.minutes} phút (Đang chạy)`,
+            `Dạ, {self} đã cài giờ ${scheduleIntent.minutes} phút, hết giờ {self} sẽ bật chuông báo cho {call} ạ!`
+          );
+          return true;
+        }
       }
 
+      // =========================================================================
+      // ƯU TIÊN SỐ 3 (SAU ĐÓ): BẬT NHẠC & BẬT THEO BÀI YÊU CẦU
+      // =========================================================================
+      const musicIntent = parseMusicVoiceIntent(rawCommand, curAddr);
+      if (musicIntent) {
+        if (!curAddr.voiceMusicEnabled) {
+          onSpeechBubble('⚙️ Mục 3 (Bật nhạc & Bài yêu cầu) đang tắt trong Cài đặt ạ!');
+          confirmSuccess(
+            'Mục âm nhạc đang tắt',
+            'Dạ {call} ơi, mục điều khiển bật nhạc bằng giọng nói đang tắt trong phần cài đặt ạ!'
+          );
+          return true;
+        }
+
+        if (musicIntent.kind === 'STOP_MUSIC') {
+          onStopMusic();
+          onSpeechBubble('🔇 Em đã tắt nhạc cho {call} rồi ạ!');
+          confirmSuccess('Đã tắt nhạc', 'Dạ, {self} đã tắt nhạc cho {call} rồi ạ!');
+          return true;
+        }
+
+        if (musicIntent.kind === 'RESUME_BGM') {
+          onResumeBgm();
+          onSpeechBubble('🎶 Em đã bật nhạc nền thư giãn cho {call}!');
+          confirmSuccess('Bật nhạc nền Web', 'Dạ, {self} đã bật nhạc nền thư giãn cho {call} rồi ạ!');
+          return true;
+        }
+
+        if (musicIntent.kind === 'ADD_FAVORITE') {
+          onPlayMusic('__ADD_TO_FAVORITES__', false);
+          onSpeechBubble('❤️ Em đã lưu bài hát đang phát vào Playlist Yêu Thích của {call}!');
+          confirmSuccess(
+            'Đã lưu vào Playlist Yêu Thích',
+            'Dạ, {self} đã lưu bài hát này vào playlist yêu thích của {call} rồi ạ!'
+          );
+          return true;
+        }
+
+        if (musicIntent.kind === 'PLAY_FAVORITES') {
+          onPlayMusic('__PLAY_FAVORITES__', true);
+          onSpeechBubble('❤️ Em đang mở và phát Playlist Yêu Thích của {call}!');
+          confirmSuccess(
+            'Phát Playlist Yêu Thích',
+            'Dạ, {self} mở và phát playlist yêu thích cho {call} nghe ngay ạ!'
+          );
+          return true;
+        }
+
+        if (musicIntent.kind === 'PLAY_HISTORY') {
+          onPlayMusic('__PLAY_HISTORY__', true);
+          onSpeechBubble('🕒 Em đã mở Lịch Sử Xem và phát lại bài gần nhất cho {call}!');
+          confirmSuccess(
+            'Phát Lịch Sử Nghe Nhạc',
+            'Dạ, {self} mở lịch sử nghe nhạc và phát bài gần nhất cho {call} ngay ạ!'
+          );
+          return true;
+        }
+
+        if (musicIntent.kind === 'PREV_TRACK') {
+          onPlayMusic('__PREV_TRACK__', true);
+          onSpeechBubble('⏮️ Em đã quay lại bài hát trước cho {call}!');
+          confirmSuccess('Quay lại bài trước');
+          return true;
+        }
+
+        if (musicIntent.kind === 'NEXT_TRACK') {
+          onPlayMusic('__NEXT_TRACK__', true);
+          onSpeechBubble('⏭️ Em đã đổi sang bài hát tiếp theo cho {call} rồi ạ!');
+          confirmSuccess('Đổi sang bài khác');
+          return true;
+        }
+
+        if (musicIntent.kind === 'PLAY_SONG') {
+          onPlayMusic(musicIntent.songQuery, true);
+          onSpeechBubble(`🎵 Đang tìm và phát bài "${musicIntent.songQuery}" theo yêu cầu của {call}!`);
+          confirmSuccess(
+            `Phát bài yêu cầu: ${musicIntent.songQuery}`,
+            `Dạ, {self} mở bài ${musicIntent.songQuery} cho {call} nghe ngay ạ!`
+          );
+          return true;
+        }
+
+        if (musicIntent.kind === 'PLAY_DEFAULT') {
+          onPlayMusic(musicIntent.query, true);
+          onSpeechBubble(`🎧 Đang bật ${musicIntent.label} cho {call}!`);
+          confirmSuccess(
+            `Bật ${musicIntent.label}`,
+            `Dạ, {self} bật ${musicIntent.label} cho {call} nghe ngay ạ!`
+          );
+          return true;
+        }
+      }
+
+      // =========================================================================
+      // MỤC 4 (PHỤ TRỢ): CHĂM SÓC THÚ CƯNG, ĐỔI CẢNH PHÒNG & HỎI ĐÁP NHANH
+      // =========================================================================
+      if (!curAddr.voicePetActionEnabled) {
+        return false;
+      }
+
+      // 4.1 Đi dạo / Đứng yên Desktop
       if (
         matchesAny(cmd, [
           'đi dạo đi',
@@ -1445,15 +1320,13 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'chạy loanh quanh',
           'đi loanh quanh',
           'đi chơi đi',
-          'chạy đi',
-          'bước đi',
           'đi vòng vòng',
           'tự do đi dạo'
         ])
       ) {
         onWalk?.();
-        onSpeechBubble('Em đi dạo quanh màn hình cùng đại ca đây ạ! 🧭');
-        confirmSuccess('Đi dạo', 'Dạ, em đi dạo quanh màn hình cùng đại ca đây ạ!');
+        onSpeechBubble('Em đi dạo quanh màn hình cùng {call} đây ạ! 🧭');
+        confirmSuccess('Đi dạo', 'Dạ, {self} đi dạo quanh màn hình cùng {call} đây ạ!');
         return true;
       }
 
@@ -1461,7 +1334,6 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         matchesAny(cmd, [
           'đứng yên',
           'đứng lại',
-          'dừng lại',
           'đứng im',
           'đừng đi nữa',
           'ghim lại',
@@ -1471,49 +1343,13 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         ])
       ) {
         onStopWalk?.();
-        onAction('IDLE', 'Em đứng ngoan ở đây đợi đại ca sai bảo ạ.');
-        onSpeechBubble('Em đứng ngoan ở đây đợi đại ca sai bảo ạ! 📌');
-        confirmSuccess('Đứng yên', 'Dạ, em đứng ngoan ở đây đợi đại ca ạ!');
+        onAction('IDLE', 'Em đứng ngoan ở đây đợi {call} sai bảo ạ.');
+        onSpeechBubble('Em đứng ngoan ở đây đợi {call} sai bảo ạ! 📌');
+        confirmSuccess('Đứng yên', 'Dạ, {self} đứng ngoan ở đây đợi {call} ạ!');
         return true;
       }
 
-      if (
-        matchesAny(cmd, [
-          'mở menu',
-          'bật menu',
-          'thanh công cụ',
-          'menu nhanh',
-          'thanh điều khiển',
-          'bảng chức năng'
-        ])
-      ) {
-        onOpenMenu?.();
-        onSpeechBubble('Em đã mở thanh Menu nhanh cho đại ca rồi ạ! ✨');
-        confirmSuccess('Mở Menu nhanh');
-        return true;
-      }
-
-      if (
-        matchesAny(cmd, [
-          'đóng bảng',
-          'đóng menu',
-          'đóng cửa sổ',
-          'thu nhỏ',
-          'đóng lại',
-          'tắt bảng',
-          'tắt menu',
-          'thu gọn'
-        ])
-      ) {
-        onClosePanel?.();
-        onSpeechBubble('Em đã thu gọn các bảng điều khiển cho đại ca rồi ạ!');
-        confirmSuccess('Thu gọn bảng');
-        return true;
-      }
-
-      // =========================================================================
-      // 1.2 TIME, JOKES, SONGS & COMPANION Q&A
-      // =========================================================================
+      // 4.2 Hỏi giờ, kể chuyện cười, động viên & sức khỏe
       if (
         matchesAny(cmd, [
           'mấy giờ rồi',
@@ -1531,13 +1367,13 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'xem ngày'
         ])
       ) {
-        const now = new Date();
+        const nowClock = new Date();
         const days = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
-        const dayName = days[now.getDay()];
-        const h = now.getHours().toString().padStart(2, '0');
-        const m = now.getMinutes().toString().padStart(2, '0');
-        const dateStr = `${dayName}, ngày ${now.getDate()} tháng ${now.getMonth() + 1} năm ${now.getFullYear()}`;
-        const timeSpeech = `Dạ bây giờ là ${h} giờ ${m} phút, ${dayName}, ngày ${now.getDate()} tháng ${now.getMonth() + 1} thưa đại ca!`;
+        const dayName = days[nowClock.getDay()];
+        const h = nowClock.getHours().toString().padStart(2, '0');
+        const m = nowClock.getMinutes().toString().padStart(2, '0');
+        const dateStr = `${dayName}, ngày ${nowClock.getDate()} tháng ${nowClock.getMonth() + 1} năm ${nowClock.getFullYear()}`;
+        const timeSpeech = `Dạ bây giờ là ${h} giờ ${m} phút, ${dayName}, ngày ${nowClock.getDate()} tháng ${nowClock.getMonth() + 1} thưa {call}!`;
         onSpeechBubble(`🕒 Bây giờ là ${h}:${m} • ${dateStr}`);
         confirmSuccess(`Thời gian: ${h}:${m} (${dayName})`, timeSpeech);
         return true;
@@ -1559,7 +1395,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const joke = PET_JOKES[Math.floor(Math.random() * PET_JOKES.length)];
         onAction('HAPPY', joke);
         onSpeechBubble(joke);
-        confirmSuccess('Kể chuyện cười cho đại ca', joke);
+        confirmSuccess('Kể chuyện cười cho {call}', joke);
         return true;
       }
 
@@ -1579,7 +1415,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const song = PET_SONGS[Math.floor(Math.random() * PET_SONGS.length)];
         onAction('DANCING', song);
         onSpeechBubble(song);
-        confirmSuccess('Hát tặng đại ca', song);
+        confirmSuccess('Hát tặng {call}', song);
         return true;
       }
 
@@ -1596,10 +1432,11 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'áp lực ghê'
         ])
       ) {
-        const cheerMsg = 'Thương đại ca nhiều lắm! Hôm nay đại ca đã cố gắng rất nhiều rồi. Đại ca vươn vai hít thở sâu một cái, hoặc để em mở nhạc lofi thư giãn cho đại ca nhé! Em luôn ở bên đại ca nè! ❤️';
+        const cheerMsg =
+          'Thương {call} nhiều lắm! Hôm nay {call} đã cố gắng rất nhiều rồi. {Call} vươn vai hít thở sâu một cái, hoặc nói "Bật nhạc" để {self} mở nhạc thư giãn nhé! ❤️';
         onAction('HAPPY', cheerMsg);
         onSpeechBubble(cheerMsg);
-        confirmSuccess('Động viên đại ca', 'Thương đại ca nhiều lắm! Cố lên đại ca nhé, em luôn đồng hành bên cạnh đại ca!');
+        confirmSuccess('Động viên {call}', 'Thương {call} nhiều lắm! Cố lên {call} nhé, {self} luôn đồng hành bên cạnh {call}!');
         return true;
       }
 
@@ -1614,7 +1451,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'tên là gì'
         ])
       ) {
-        const introMsg = `Dạ, em là ${petName || 'Any'}! Em là thú cưng kiêm trợ lý ảo đồng hành độc quyền của đại ca, luôn sẵn sàng phục vụ đại ca 24/7 ạ!`;
+        const introMsg = `Dạ, {self} là ${petName || 'Any'}! {Self} là thú cưng kiêm trợ lý ảo đồng hành của {call}, luôn sẵn sàng phục vụ {call} 24/7 ạ!`;
         onAction('WAVING', introMsg);
         onSpeechBubble(introMsg);
         confirmSuccess('Giới thiệu bản thân', introMsg);
@@ -1639,43 +1476,42 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const hVal = typeof hunger === 'number' ? hunger : 85;
         const hpVal = typeof happiness === 'number' ? happiness : 95;
         const lvVal = typeof petLevel === 'number' ? petLevel : 1;
-        const statMsg = `Dạ báo cáo đại ca: Hiện tại em đang ở cấp ${lvVal}, độ no của em là ${hVal}%, hạnh phúc là ${hpVal}%! Em vẫn tràn trề năng lượng và rất vui vẻ bên đại ca ạ!`;
+        const statMsg = `Dạ báo cáo {call}: Hiện tại {self} đang ở cấp ${lvVal}, độ no của {self} là ${hVal}%, hạnh phúc là ${hpVal}%! {Self} luôn vui vẻ bên {call} ạ!`;
         onAction(hVal < 50 ? 'YAWNING' : 'HAPPY', statMsg);
         onSpeechBubble(statMsg);
         confirmSuccess('Tình trạng thú cưng', statMsg);
         return true;
       }
 
-      // Smart Greetings by Time of Day & Affectionate Camaraderie
       if (matchesAny(cmd, ['chào buổi sáng', 'buổi sáng vui vẻ', 'good morning'])) {
-        const msg = 'Dạ em chào buổi sáng đại ca! Chúc đại ca ngày mới tràn đầy năng lượng, làm việc đâu thắng đó ạ! ☀️';
+        const msg = 'Dạ {self} chào buổi sáng {call}! Chúc {call} ngày mới tràn đầy năng lượng, làm việc đâu thắng đó ạ! ☀️';
         onAction('WAVING', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Chào buổi sáng đại ca', 'Dạ em chào buổi sáng đại ca! Chúc đại ca ngày mới tràn đầy năng lượng ạ!');
+        confirmSuccess('Chào buổi sáng {call}', 'Dạ {self} chào buổi sáng {call}! Chúc {call} ngày mới tràn đầy năng lượng ạ!');
         return true;
       }
 
       if (matchesAny(cmd, ['chào buổi trưa', 'nghỉ trưa thôi', 'ăn trưa chưa'])) {
-        const msg = 'Dạ buổi trưa rồi, đại ca nhớ ăn trưa đầy đủ và chợp mắt nghỉ ngơi một chút lấy sức nhé ạ! 🍱';
+        const msg = 'Dạ buổi trưa rồi, {call} nhớ ăn trưa đầy đủ và chợp mắt nghỉ ngơi một chút lấy sức nhé ạ! 🍱';
         onAction('HAPPY', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Chào buổi trưa đại ca', 'Dạ buổi trưa rồi, đại ca nhớ ăn trưa và nghỉ ngơi một chút lấy sức nhé ạ!');
+        confirmSuccess('Chào buổi trưa {call}', 'Dạ buổi trưa rồi, {call} nhớ ăn trưa và nghỉ ngơi một chút lấy sức nhé ạ!');
         return true;
       }
 
       if (matchesAny(cmd, ['chào buổi tối', 'buổi tối vui vẻ', 'good evening'])) {
-        const msg = 'Dạ em chào buổi tối đại ca! Chúc đại ca một buổi tối thật thư giãn và bình yên bên em nhé! 🌙';
+        const msg = 'Dạ {self} chào buổi tối {call}! Chúc {call} một buổi tối thật thư giãn và bình yên bên {self} nhé! 🌙';
         onAction('HAPPY', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Chào buổi tối đại ca', 'Dạ em chào buổi tối đại ca! Chúc đại ca buổi tối thật thư giãn bên em nhé ạ!');
+        confirmSuccess('Chào buổi tối {call}', 'Dạ {self} chào buổi tối {call}! Chúc {call} buổi tối thật thư giãn bên {self} nhé ạ!');
         return true;
       }
 
       if (matchesAny(cmd, ['chúc ngủ ngon', 'good night', 'đại ca đi ngủ đây', 'anh đi ngủ đây'])) {
-        const msg = 'Dạ chúc đại ca ngủ thật ngon và mơ đẹp nhé! Em cũng chợp mắt cạnh đại ca đây ạ! 💤';
+        const msg = 'Dạ chúc {call} ngủ thật ngon và mơ đẹp nhé! {Self} cũng chợp mắt cạnh {call} đây ạ! 💤';
         onAction('SLEEPING', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Chúc đại ca ngủ ngon', 'Dạ chúc đại ca ngủ thật ngon và mơ đẹp nhé ạ!');
+        confirmSuccess('Chúc {call} ngủ ngon', 'Dạ chúc {call} ngủ thật ngon và mơ đẹp nhé ạ!');
         return true;
       }
 
@@ -1694,185 +1530,42 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'cưng em'
         ])
       ) {
-        const msg = 'Hihi dạ em cảm ơn đại ca đã khen! Em cũng yêu thương đại ca nhất trên đời luôn ạ! 💖';
+        const msg = 'Hihi dạ {self} cảm ơn {call} đã khen! {Self} cũng yêu thương {call} nhất trên đời luôn ạ! 💖';
         onAction('THANKING', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Đáp lại lời khen của đại ca', 'Hihi dạ em cảm ơn đại ca đã khen! Em cũng yêu thương đại ca nhất trên đời luôn ạ!');
+        confirmSuccess('Đáp lại lời khen', 'Hihi dạ {self} cảm ơn {call} đã khen! {Self} cũng yêu thương {call} nhất trên đời luôn ạ!');
         return true;
       }
 
-      // Smart Ergonomics, Health & Wellness Care
       if (matchesAny(cmd, ['đau lưng', 'mỏi lưng', 'mỏi cổ', 'đau cổ', 'mỏi vai', 'đau vai', 'căng cơ'])) {
-        const msg = 'Đại ca ngồi lâu mỏi người rồi đó ạ! Đại ca hãy ngồi thẳng lưng, xoay nhẹ khớp vai và duỗi vai vươn mình một chút cùng em nhé! 💪';
+        const msg = '{Call} ngồi lâu mỏi người rồi đó ạ! {Call} hãy ngồi thẳng lưng, xoay nhẹ khớp vai và duỗi vai vươn mình một chút cùng {self} nhé! 💪';
         onAction('EXERCISING', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Nhắc đại ca giãn cơ', 'Đại ca ngồi lâu mỏi rồi, đại ca hãy duỗi vai vươn mình một chút cùng em cho đỡ mỏi nhé ạ!');
+        confirmSuccess('Nhắc {call} giãn cơ', '{Call} ngồi lâu mỏi rồi, {call} hãy duỗi vai vươn mình một chút cùng {self} cho đỡ mỏi nhé ạ!');
         return true;
       }
 
       if (matchesAny(cmd, ['mỏi mắt', 'nhức mắt', 'khô mắt', 'cay mắt', 'mờ mắt'])) {
-        const msg = 'Thương mắt của đại ca quá! Đại ca áp dụng quy tắc 20-20-20 nhé: rời mắt khỏi màn hình, nhìn xa sáu mét trong hai mươi giây và chớp mắt chậm rãi ạ! 👀';
+        const msg = 'Thương mắt của {call} quá! {Call} áp dụng quy tắc 20-20-20 nhé: rời mắt khỏi màn hình, nhìn xa sáu mét trong hai mươi giây ạ! 👀';
         onAction('IDLE', msg);
         onSpeechBubble(msg);
-        confirmSuccess('Chăm sóc mắt cho đại ca', 'Đại ca hãy rời mắt khỏi màn hình và nhìn xa sáu mét trong hai mươi giây để mắt nghỉ ngơi nhé ạ!');
+        confirmSuccess('Chăm sóc mắt cho {call}', '{Call} hãy rời mắt khỏi màn hình và nhìn xa sáu mét trong hai mươi giây để mắt nghỉ ngơi nhé ạ!');
         return true;
       }
 
       if (matchesAny(cmd, ['đau đầu', 'nhức đầu', 'chóng mặt', 'hoa mắt'])) {
-        const msg = 'Đại ca làm việc căng thẳng quá rồi! Đại ca uống một ngụm nước ấm và hít thở sâu thư giãn vài phút cùng em nhé! 🍵';
+        const msg = '{Call} làm việc căng thẳng quá rồi! {Call} uống một ngụm nước ấm và hít thở sâu thư giãn vài phút cùng {self} nhé! 🍵';
         onOpenModal('BREATHING');
         onSpeechBubble(msg);
-        confirmSuccess('Mở thư giãn giảm đau đầu', 'Đại ca làm việc căng thẳng quá rồi, đại ca uống chút nước ấm và hít thở sâu cùng em nhé ạ!');
+        confirmSuccess('Mở thư giãn giảm đau đầu', '{Call} làm việc căng thẳng quá rồi, {call} uống chút nước ấm và hít thở sâu cùng {self} nhé ạ!');
         return true;
       }
 
-      // Smart Work Motivation & Daily Life Advice
-      if (
-        matchesAny(cmd, [
-          'khuyên đại ca',
-          'cho lời khuyên',
-          'làm sao để tập trung',
-          'lười quá',
-          'chưa muốn làm',
-          'trì hoãn',
-          'cổ vũ',
-          'tiếp sức',
-          'truyền động lực',
-          'cố lên'
-        ])
-      ) {
-        const msg = 'Đại ca của em siêu giỏi luôn! Bí quyết là mình chỉ cần bắt đầu bằng 1 phiên Pomodoro 25 phút thôi, việc khó mấy cũng xong gọn! Em cổ vũ đại ca hết mình! 🔥';
-        onAction('CELEBRATING', msg);
-        onSpeechBubble(msg);
-        confirmSuccess('Truyền động lực cho đại ca', 'Đại ca của em siêu giỏi luôn! Mình cứ làm từng bước nhỏ một là việc gì cũng thành công rực rỡ ạ!');
-        return true;
-      }
-
-      if (matchesAny(cmd, ['hôm nay ăn gì', 'trưa nay ăn gì', 'tối nay ăn gì', 'ăn món gì ngon', 'gợi ý món ăn'])) {
-        const meals = [
-          'Dạ hôm nay đại ca thử ăn cơm tấm sườn bì chả nóng hổi hoặc một tô phở bò tái lăn thơm phức xem sao ạ! Ngon bá cháy luôn!',
-          'Dạ em gợi ý đại ca làm một phần bún chả Hà Nội hoặc mì quảng gà trứng vừa ngon miệng vừa đủ chất cho đại ca làm việc ạ!',
-          'Dạ tối nay đại ca thưởng cho mình một bữa lẩu ấm cúng hoặc gà nướng mật ong kèm salad tươi mát nhé ạ!'
-        ];
-        const mealMsg = meals[Math.floor(Math.random() * meals.length)];
-        onAction('HAPPY', mealMsg);
-        onSpeechBubble(mealMsg);
-        confirmSuccess('Gợi ý món ngon cho đại ca', mealMsg);
-        return true;
-      }
-
-      if (matchesAny(cmd, ['thời tiết thế nào', 'trời mưa', 'trời nắng', 'nóng quá', 'lạnh quá', 'trời lạnh', 'trời nóng'])) {
-        const weatherMsg = 'Dạ thời tiết thất thường dễ mệt lắm, đại ca nhớ uống đủ nước và giữ gìn sức khỏe thật tốt để luôn phong độ bên em nhé ạ! 🌤️';
-        onAction('HAPPY', weatherMsg);
-        onSpeechBubble(weatherMsg);
-        confirmSuccess('Quan tâm sức khỏe thời tiết', weatherMsg);
-        return true;
-      }
-
-      // =========================================================================
-      // 2. WEB NAVIGATION & MODALS (Checked BEFORE music so "mở cửa hàng" NEVER triggers music!)
-      // =========================================================================
-      if (
-        matchesAny(cmd, [
-          'cửa hàng',
-          'mở shop',
-          'vào shop',
-          'qua shop',
-          'sóp',
-          'xóp',
-          'mở tiệm',
-          'mua đồ',
-          'mua sắm',
-          'mua vật phẩm',
-          'mua phụ kiện',
-          'mua quần áo'
-        ])
-      ) {
-        onNavigate('SHOP');
-        onSpeechBubble('Em đã mở Cửa Hàng vật phẩm cho đại ca rồi ạ!');
-        confirmSuccess('Mở Cửa Hàng', 'Dạ, em mở cửa hàng cho đại ca mua sắm ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['nhiệm vụ', 'mở nhiệm vụ', 'làm nhiệm vụ', 'xem nhiệm vụ', 'nhận thưởng'])) {
-        onNavigate('QUESTS');
-        onSpeechBubble('Em đã mở danh sách Nhiệm Vụ cho đại ca!');
-        confirmSuccess('Mở Nhiệm Vụ', 'Dạ, em mở danh sách nhiệm vụ cho đại ca ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['xếp hạng', 'bảng xếp hạng', 'đua top', 'xem top', 'hạng mấy'])) {
-        onNavigate('LEADERBOARD');
-        onSpeechBubble('Em đã mở Bảng Xếp Hạng cho đại ca!');
-        confirmSuccess('Mở Bảng Xếp Hạng', 'Dạ, em mở bảng xếp hạng cho đại ca xem ạ!');
-        return true;
-      }
-
-      // Check topic-based hot room command BEFORE generic "phòng chung" and BEFORE "làm việc" pet action
-      const hotRoomCmd = detectHotRoomCommand(cmd);
-      if (hotRoomCmd) {
-        onSpeechBubble(`🔥 Đang tìm phòng chủ đề "${hotRoomCmd.label}" nhiều Like nhất cho đại ca...`);
-        confirmSuccess(
-          `Vào phòng HOT: ${hotRoomCmd.label}`,
-          `Dạ đại ca! Để em tìm phòng chủ đề ${hotRoomCmd.label} đang hot nhất và đưa đại ca vào ngay ạ!`
-        );
-        if (onJoinHotRoom) {
-          void onJoinHotRoom(hotRoomCmd.topic, cmd);
-        } else {
-          void (async () => {
-            try {
-              const res = await api.joinHotDepartment(hotRoomCmd.topic, cmd);
-              await onMembershipChange?.();
-              onNavigate('GARDEN');
-              if (res.data?.message) {
-                onSpeechBubble(`🔥 ${res.data.message}`);
-              }
-            } catch {
-              onNavigate('GARDEN');
-            }
-          })();
-        }
-        return true;
-      }
-
-      if (matchesAny(cmd, ['phòng chung', 'không gian chung', 'phòng ban', 'vườn chung', 'khu vườn chung', 'khu vườn', 'mở khu vườn', 'vào khu vườn'])) {
-        onNavigate('GARDEN');
-        onSpeechBubble('Em đưa đại ca vào Khu Vườn & Phòng Chung ạ!');
-        confirmSuccess('Mở Khu Vườn', 'Dạ, em đưa đại ca vào khu vườn chung ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['trợ lý ai', 'trợ lý', 'ây ai', 'phòng chat', 'nhắn tin ai'])) {
-        onNavigate('AI_CHAT');
-        onSpeechBubble('Em đã mở phòng Trợ Lý AI cho đại ca!');
-        confirmSuccess('Mở Trợ Lý AI', 'Dạ, em mở mục trò chuyện AI cho đại ca ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['bạn bè', 'tin nhắn', 'kết bạn'])) {
-        onOpenModal('FRIENDS');
-        confirmSuccess('Mở Bạn Bè & Tin Nhắn', 'Dạ, em mở danh sách bạn bè và tin nhắn ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['hướng dẫn', 'trợ giúp', 'cách dùng'])) {
-        onOpenModal('GUIDE');
-        confirmSuccess('Mở Hướng Dẫn', 'Dạ, đây là bảng hướng dẫn sử dụng ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['hít thở', 'tập thở', 'thiền'])) {
-        onOpenModal('BREATHING');
-        confirmSuccess('Mở Bài Tập Hít Thở', 'Dạ, đại ca cùng hít thở sâu và thư giãn với em nhé!');
-        return true;
-      }
-      if (matchesAny(cmd, ['đổi thú', 'chọn thú', 'đổi pet'])) {
-        onOpenModal('PET_SELECTOR');
-        confirmSuccess('Mở Chọn Thú Cưng', 'Dạ, đại ca muốn chọn bé thú cưng nào ạ?');
-        return true;
-      }
-
-      // =========================================================================
-      // 3. ROOM BACKGROUND THEMES
-      // =========================================================================
-      if (matchesAny(cmd, ['quán cafe', 'quán cà phê', 'cà phê', 'ca fe', 'ca phê', 'tiệm cafe'])) {
+      // 4.3 Đổi bối cảnh phòng riêng của Thú cưng
+      if (matchesAny(cmd, ['quán cafe', 'quán cà phê', 'tiệm cafe'])) {
         onNavigate('PET');
         onChangeRoom('cafe');
-        onSpeechBubble('Em đã chuyển sang không gian Quán Cafe ấm cúng cho đại ca!');
+        onSpeechBubble('Em đã chuyển sang không gian Quán Cafe ấm cúng cho {call}!');
         confirmSuccess('Đổi phòng: Quán Cafe', 'Dạ, mình vào quán cà phê ấm cúng rồi ạ!');
         return true;
       }
@@ -1883,11 +1576,11 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         confirmSuccess('Đổi phòng: Vườn Xuân', 'Dạ, mình ra vườn xuân mát mẻ rồi ạ!');
         return true;
       }
-      if (matchesAny(cmd, ['góc zen', 'phòng zen', 'góc gen', 'phòng gen', 'góc den', 'văn phòng'])) {
+      if (matchesAny(cmd, ['góc zen', 'phòng zen', 'góc gen', 'phòng gen', 'văn phòng zen'])) {
         onNavigate('PET');
         onChangeRoom('office');
         onSpeechBubble('Em đã chuyển vào Góc Zen tĩnh lặng!');
-        confirmSuccess('Đổi phòng: Góc Zen', 'Dạ, em đã chuyển sang góc Zen yên tĩnh ạ!');
+        confirmSuccess('Đổi phòng: Góc Zen', 'Dạ, {self} đã chuyển sang góc Zen yên tĩnh ạ!');
         return true;
       }
       if (matchesAny(cmd, ['bãi biển', 'ra biển', 'đi biển'])) {
@@ -1904,117 +1597,12 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         confirmSuccess('Đổi phòng: Trong Nhà', 'Dạ, mình về phòng trong nhà ấm áp rồi ạ!');
         return true;
       }
-      if (matchesAny(cmd, ['phòng thú cưng', 'về phòng', 'trang chủ', 'về nhà'])) {
-        onNavigate('PET');
-        confirmSuccess('Về Phòng Thú Cưng', 'Dạ, em đưa đại ca về phòng thú cưng ạ!');
-        return true;
-      }
 
-      // =========================================================================
-      // 4. TIMER / HẸN GIỜ / BÁO THỨC / POMODORO COMMANDS
-      // =========================================================================
-      if (matchesAny(cmd, ['tắt chuông', 'dừng chuông', 'tắt báo thức', 'ngừng chuông'])) {
-        onStartTimer(0, false, 'STOP_ALARM');
-        onSpeechBubble('Em đã tắt nhạc chuông báo thức cho đại ca rồi ạ!');
-        confirmSuccess('Tắt chuông báo thức', 'Dạ, em đã tắt chuông báo thức cho đại ca rồi ạ!');
-        return true;
-      }
-
-      // Clock-Time Alarm (e.g., "cài 3h chiều báo tôi", "3h báo tôi", "đặt báo thức 15h")
-      const clockAlarm = extractClockAlarmFromCommand(cmd);
-      if (
-        clockAlarm &&
-        (matchesAny(cmd, [
-          'báo tôi',
-          'nhắc tôi',
-          'báo thức',
-          'nhắc hẹn',
-          'cài',
-          'đặt',
-          'hẹn',
-          'chiều',
-          'sáng',
-          'trưa',
-          'tối',
-          'lúc'
-        ]) ||
-          clockAlarm.hour24 >= 13)
-      ) {
-        onStartTimer(0, false, 'SET_CLOCK_ALARM', clockAlarm.time24, clockAlarm.label);
-        const minuteSpeech = clockAlarm.minute > 0 ? ` ${clockAlarm.minute} phút` : '';
-        onSpeechBubble(
-          `⏰ Đã cài báo thức lúc ${clockAlarm.time24} cho đại ca! Đúng ${clockAlarm.time24} em sẽ mở nhạc chuông đánh thức đại ca nhé!`
-        );
-        confirmSuccess(
-          `Đã cài báo thức lúc ${clockAlarm.time24}`,
-          `Dạ, em đã cài báo thức lúc ${clockAlarm.hour24} giờ${minuteSpeech} cho đại ca rồi ạ!`
-        );
-        return true;
-      }
-
-      if (
-        matchesAny(cmd, [
-          'hẹn giờ',
-          'cài giờ',
-          'cài thời gian',
-          'báo thức',
-          'thông báo sau',
-          'nghỉ giải lao',
-          'đếm ngược',
-          'đặt giờ',
-          'bấm giờ',
-          'đồng hồ',
-          'pomodoro',
-          'momodo',
-          'mô mô đô',
-          'pô mô đô',
-          'bô mô đô',
-          'cô mô đô',
-          'tô mô đô',
-          'komodo',
-          'bomodoro',
-          'po mo',
-          'bo mo',
-          'mo do',
-          'mô đô',
-          'modo',
-          'pomo',
-          'bomo',
-          'momo',
-          'tập trung'
-        ]) ||
-        /\d+\s*(?:phút|p\b)/.test(cmd)
-      ) {
-        if (matchesAny(cmd, ['tạm dừng', 'dừng lại', 'ngừng'])) {
-          onStartTimer(25, false, 'PAUSE');
-          onSpeechBubble('Em đã tạm dừng đồng hồ hẹn giờ cho đại ca!');
-          confirmSuccess('Tạm dừng hẹn giờ', 'Dạ, em đã tạm dừng đồng hồ hẹn giờ ạ!');
-          return true;
-        }
-        if (matchesAny(cmd, ['đặt lại', 'reset', 'hủy hẹn giờ', 'làm mới'])) {
-          onStartTimer(25, false, 'RESET');
-          onSpeechBubble('Em đã đặt lại đồng hồ hẹn giờ!');
-          confirmSuccess('Đặt lại hẹn giờ', 'Dạ, em đã đặt lại đồng hồ hẹn giờ ạ!');
-          return true;
-        }
-
-        const requestedMinutes = extractMinutesFromCommand(cmd) || 25;
-        onStartTimer(requestedMinutes, true, 'START');
-        onSpeechBubble(`Đã bắt đầu cài giờ ${requestedMinutes} phút! Hết giờ em sẽ mở nhạc chuông đánh thức đại ca nhé!`);
-        confirmSuccess(
-          `Cài giờ ${requestedMinutes} phút (Đang chạy)`,
-          `Dạ, em đã cài giờ ${requestedMinutes} phút, hết giờ em sẽ bật nhạc chuông báo cho đại ca ạ!`
-        );
-        return true;
-      }
-
-      // =========================================================================
-      // 5. PET CARE, ACTIONS & SCALE
-      // =========================================================================
+      // 4.4 Chăm sóc thú cưng, hành động biểu cảm & kích thước
       if (matchesAny(cmd, ['ăn mừng', 'hoan hô', 'chiến thắng', 'chúc mừng'])) {
         onNavigate('PET');
-        onAction('CELEBRATING', 'Hoan hô! Cùng ăn mừng thành quả tuyệt vời của đại ca nào!');
-        confirmSuccess('Ăn mừng', 'Hoan hô, chúc mừng đại ca nha!');
+        onAction('CELEBRATING', 'Hoan hô! Cùng ăn mừng thành quả tuyệt vời của {call} nào!');
+        confirmSuccess('Ăn mừng', 'Hoan hô, chúc mừng {call} nha!');
         return true;
       }
 
@@ -2027,48 +1615,30 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'cho pet ăn',
           'cho bét ăn',
           'cho pét ăn',
-          'cho bết ăn',
-          'cho tét ăn',
-          'cho tết ăn',
-          'cho phét ăn',
-          'cho best ăn',
           'cho thú cưng ăn',
           'cho thú ăn',
           'cho bé ăn',
           'cho bé cưng ăn',
           'cho em ăn',
           'cho nó ăn',
-          'cho con ăn',
-          'cho mèo ăn',
-          'cho chó ăn',
-          'cho cún ăn',
           'pet ăn',
           'bét ăn',
           'pét ăn',
           'thú cưng ăn',
           'bé ăn',
-          'bé cưng ăn',
-          'em ăn',
           'ăn đi',
           'ăn cơm',
           'ăn bánh',
-          'ăn uống',
           'ăn thôi',
           'ăn nhé',
           'ăn nha',
-          'ăn nào',
-          'ăn luôn',
-          'ăn cá',
-          'ăn thịt',
-          'ăn cỏ',
-          'ăn xương',
           'bón ăn',
           'đút ăn',
           'nạp thức ăn',
           'măm măm'
         ]) ||
           /\b(cho|đút|bón)\b.*\băn\b/.test(cmd) ||
-          /\b(pet|pét|bét|bết|tét|tết|phét|best|bé|thú\s*cưng|thú|em|nó)\s+ăn\b/.test(cmd) ||
+          /\b(pet|pét|bét|bé|thú\s*cưng|thú|em|nó)\s+ăn\b/.test(cmd) ||
           cmd === 'ăn');
 
       if (isFeedCommand) {
@@ -2090,11 +1660,8 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'cho bé uống',
           'cho em uống',
           'pet uống',
-          'bét uống',
           'uống đi',
           'uống thôi',
-          'uống nhé',
-          'uống nha',
           'uống trà',
           'khát nước',
           'uống sữa'
@@ -2120,8 +1687,8 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
       }
       if (matchesAny(cmd, ['ngáp ngủ', 'ngáp đi', 'ngáp', 'buồn ngủ'])) {
         onNavigate('PET');
-        onAction('YAWNING', 'Ngáp một hơi dài, em hơi buồn ngủ một chút...');
-        confirmSuccess('Ngáp ngủ', 'Dạ, em hơi buồn ngủ một xíu ạ');
+        onAction('YAWNING', 'Ngáp một hơi dài, {self} hơi buồn ngủ một chút...');
+        confirmSuccess('Ngáp ngủ', 'Dạ, {self} hơi buồn ngủ một xíu ạ');
         return true;
       }
       if (
@@ -2132,19 +1699,17 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           'khò khò',
           'cho ngủ',
           'cho pet ngủ',
-          'cho bét ngủ',
           'cho bé ngủ',
           'cho thú cưng ngủ',
           'pet ngủ',
           'ngủ nhé',
-          'ngủ nha',
-          'ngủ ngon'
+          'ngủ nha'
         ]) ||
         /\bcho\b.*\bngủ\b/.test(cmd)
       ) {
         onNavigate('PET');
-        onAction('SLEEPING', 'Em đi ngủ đây... Chúc đại ca một ngày tốt lành ạ!');
-        confirmSuccess('Đi ngủ', 'Dạ, em đi ngủ đây ạ, khò khò');
+        onAction('SLEEPING', '{Self} đi ngủ đây... Chúc {call} một ngày tốt lành ạ!');
+        confirmSuccess('Đi ngủ', 'Dạ, {self} đi ngủ đây ạ, khò khò');
         return true;
       }
       if (
@@ -2152,76 +1717,58 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         /\b(gọi|kêu|đánh\s*thức)\b.*\bdậy\b/.test(cmd)
       ) {
         onNavigate('PET');
-        onAction('WAKING_UP', 'Em tỉnh dậy rồi, sẵn sàng đồng hành cùng đại ca!');
-        confirmSuccess('Thức dậy', 'Dạ, em thức dậy rồi đây đại ca ơi!');
-        return true;
-      }
-      if (matchesAny(cmd, ['đói bụng', 'đói quá', 'đói rồi', 'bụng đói', 'đói chưa'])) {
-        onNavigate('PET');
-        onAction('HUNGRY', 'Bụng em đói cồn cào rồi, đại ca cho em ăn nhé!');
-        confirmSuccess('Biểu cảm Đói bụng', 'Đại ca ơi, bụng em đói cồn cào rồi ạ');
-        return true;
-      }
-      if (matchesAny(cmd, ['đứng yên', 'đứng im', 'đứng lại', 'đứng ngoan', 'nghỉ ngơi', 'bình thường'])) {
-        onNavigate('PET');
-        onAction('IDLE', 'Em đứng ngoan nhìn đại ca làm việc ạ.');
-        confirmSuccess('Đứng yên', 'Dạ, em đứng ngoan ở đây với đại ca ạ');
+        onAction('WAKING_UP', '{Self} tỉnh dậy rồi, sẵn sàng đồng hành cùng {call}!');
+        confirmSuccess('Thức dậy', 'Dạ, {self} thức dậy rồi đây {call} ơi!');
         return true;
       }
       if (matchesAny(cmd, ['làm việc', 'gõ phím', 'code đi', 'học bài', 'đánh máy', 'làm bài'])) {
         onNavigate('PET');
-        onAction('TYPING', 'Tập trung gõ phím làm việc chăm chỉ cùng đại ca!');
-        confirmSuccess('Làm việc chăm chỉ', 'Dạ, em cùng làm việc chăm chỉ với đại ca nhé!');
+        onAction('TYPING', 'Tập trung gõ phím làm việc chăm chỉ cùng {call}!');
+        confirmSuccess('Làm việc chăm chỉ', 'Dạ, {self} cùng làm việc chăm chỉ với {call} nhé!');
         return true;
       }
       if (matchesAny(cmd, ['tập thể dục', 'thể dục', 'vận động', 'thể thao', 'hít đất', 'tập gym', 'chạy bộ'])) {
         onNavigate('PET');
         onAction('EXERCISING', 'Vận động rèn luyện thể lực dẻo dai!');
-        confirmSuccess('Tập thể dục', 'Một hai một hai, em tập thể dục cho khỏe mạnh ạ!');
+        confirmSuccess('Tập thể dục', 'Một hai một hai, {self} tập thể dục cho khỏe mạnh ạ!');
         return true;
       }
       if (matchesAny(cmd, ['nhảy múa', 'nhảy đi', 'múa đi', 'quẩy lên', 'khiêu vũ', 'nhún nhảy', 'nhảy nhót'])) {
         onNavigate('PET');
-        onAction('DANCING', 'Nhún nhảy theo giai điệu vui tươi phục vụ đại ca!');
-        confirmSuccess('Nhảy múa', 'Dạ, để em nhảy múa cho đại ca xem nhé!');
+        onAction('DANCING', 'Nhún nhảy theo giai điệu vui tươi phục vụ {call}!');
+        confirmSuccess('Nhảy múa', 'Dạ, để {self} nhảy múa cho {call} xem nhé!');
         return true;
       }
       if (matchesAny(cmd, ['vui vẻ', 'cười lên', 'cười đi', 'cười tươi', 'hạnh phúc', 'vui tươi'])) {
         onNavigate('PET');
-        onAction('HAPPY', 'Ở bên đại ca lúc nào em cũng vui vẻ hết ạ!');
-        confirmSuccess('Biểu cảm Vui vẻ', 'Ở bên đại ca lúc nào em cũng vui hết ạ!');
-        return true;
-      }
-      if (matchesAny(cmd, ['vẫy tay', 'chào đi', 'xin chào', 'hello', 'chào đại ca', 'tạm biệt', 'bye bye'])) {
-        onNavigate('PET');
-        onAction('WAVING', 'Em xin chào đại ca! Chúc đại ca một ngày làm việc thật hiệu quả!');
-        confirmSuccess('Vẫy tay chào', 'Em xin chào đại ca ạ!');
+        onAction('HAPPY', 'Ở bên {call} lúc nào {self} cũng vui vẻ hết ạ!');
+        confirmSuccess('Biểu cảm Vui vẻ', 'Ở bên {call} lúc nào {self} cũng vui hết ạ!');
         return true;
       }
       if (matchesAny(cmd, ['cảm ơn', 'cám ơn', 'ngoan quá', 'giỏi quá', 'thank you', 'cúi đầu'])) {
         onNavigate('PET');
-        onAction('THANKING', 'Em cúi đầu cảm ơn đại ca vì luôn yêu thương em!');
-        confirmSuccess('Cảm ơn đại ca', 'Dạ, em cảm ơn đại ca nhiều lắm ạ!');
+        onAction('THANKING', '{Self} cúi đầu cảm ơn {call} vì luôn yêu thương {self}!');
+        confirmSuccess('Cảm ơn {call}', 'Dạ, {self} cảm ơn {call} nhiều lắm ạ!');
         return true;
       }
-      if (matchesAny(cmd, ['làm nũng', 'nhõng nhẽo', 'buồn quá', 'khóc', 'dỗi', 'tủi thân'])) {
+      if (matchesAny(cmd, ['làm nũng', 'nhõng nhẽo', 'khóc', 'dỗi', 'tủi thân'])) {
         onNavigate('PET');
-        onAction('SAD', 'Em đang buồn một chút, muốn được đại ca dỗ dành cơ...');
-        confirmSuccess('Làm nũng', 'Đại ca dỗ dành em đi mà');
+        onAction('SAD', '{Self} đang buồn một chút, muốn được {call} dỗ dành cơ...');
+        confirmSuccess('Làm nũng', '{Call} dỗ dành {self} đi mà');
         return true;
       }
       if (matchesAny(cmd, ['phóng to', 'kích thước to', 'to lên'])) {
         onNavigate('PET');
         onChangeScale('LARGE');
         onSpeechBubble('Em đã phóng to kích thước rồi ạ!');
-        confirmSuccess('Đổi kích thước: To', 'Dạ, em đã phóng to lên rồi ạ!');
+        confirmSuccess('Đổi kích thước: To', 'Dạ, {self} đã phóng to lên rồi ạ!');
         return true;
       }
-      if (matchesAny(cmd, ['thu nhỏ', 'kích thước nhỏ', 'nhỏ lại'])) {
+      if (matchesAny(cmd, ['thu nhỏ pet', 'kích thước nhỏ', 'nhỏ lại'])) {
         onNavigate('PET');
         onChangeScale('SMALL');
         onSpeechBubble('Em đã thu nhỏ kích thước lại rồi ạ!');
-        confirmSuccess('Đổi kích thước: Nhỏ', 'Dạ, em đã thu nhỏ lại rồi ạ!');
+        confirmSuccess('Đổi kích thước: Nhỏ', 'Dạ, {self} đã thu nhỏ lại rồi ạ!');
         return true;
       }
       if (matchesAny(cmd, ['kích thước vừa', 'cỡ vừa'])) {
@@ -2229,179 +1776,6 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         onChangeScale('MEDIUM');
         onSpeechBubble('Em đã chỉnh kích thước về mức Vừa!');
         confirmSuccess('Đổi kích thước: Vừa', 'Dạ, kích thước vừa vặn rồi ạ!');
-        return true;
-      }
-
-      // =========================================================================
-      // 6. FAVORITE PLAYLIST, WATCH HISTORY, SPECIFIC SONG REQUESTS & TRACK SKIPPING
-      // =========================================================================
-      if (
-        matchesAny(cmd, [
-          'thêm vào yêu thích',
-          'lưu vào yêu thích',
-          'thêm vào playlist',
-          'lưu vào playlist',
-          'thêm vào danh sách yêu thích',
-          'thả tim bài',
-          'thả tim nhạc',
-          'yêu thích bài này',
-          'thích bài này'
-        ])
-      ) {
-        onPlayMusic('__ADD_TO_FAVORITES__', false);
-        onSpeechBubble('❤️ Em đã lưu bài hát đang phát vào Playlist Yêu Thích của đại ca!');
-        confirmSuccess(
-          'Đã thêm vào Playlist Yêu Thích',
-          'Dạ, em đã lưu bài hát này vào playlist yêu thích của đại ca rồi ạ!'
-        );
-        return true;
-      }
-
-      if (
-        matchesAny(cmd, [
-          'playlist yêu thích',
-          'play list yêu thích',
-          'lây lít yêu thích',
-          'pờ lây lít yêu thích',
-          'bờ lây lít yêu thích',
-          'list yêu thích',
-          'lít yêu thích',
-          'danh sách yêu thích',
-          'nhạc yêu thích',
-          'bài yêu thích',
-          'bài hát yêu thích',
-          'mục yêu thích',
-          'kho yêu thích',
-          'phát yêu thích',
-          'mở yêu thích',
-          'bật yêu thích',
-          'nghe yêu thích',
-          'phát playlist',
-          'mở playlist',
-          'bật playlist',
-          'nghe playlist',
-          'phát play list',
-          'mở play list',
-          'bật play list',
-          'phát danh sách',
-          'mở danh sách nhạc'
-        ]) ||
-        (cmd.includes('yêu thích') &&
-          matchesAny(cmd, [
-            'phát',
-            'mở',
-            'bật',
-            'nghe',
-            'chơi',
-            'chuyển',
-            'vào',
-            'xem',
-            'nhạc',
-            'bài',
-            'list',
-            'lít',
-            'playlist',
-            'danh sách'
-          ]))
-      ) {
-        onPlayMusic('__PLAY_FAVORITES__', true);
-        onSpeechBubble('❤️ Em đang mở và phát Playlist Yêu Thích của đại ca!');
-        confirmSuccess(
-          'Phát Playlist Yêu Thích',
-          'Dạ, em mở và phát playlist yêu thích cho đại ca nghe ngay ạ!'
-        );
-        return true;
-      }
-
-      if (
-        matchesAny(cmd, [
-          'lịch sử xem',
-          'lịch sử nghe',
-          'lịch sử nhạc',
-          'phát lịch sử',
-          'mở lịch sử',
-          'bật lịch sử',
-          'xem lịch sử',
-          'nghe lại lịch sử',
-          'bài vừa nghe',
-          'bài đã xem'
-        ])
-      ) {
-        onPlayMusic('__PLAY_HISTORY__', true);
-        onSpeechBubble('🕒 Em đã mở Lịch Sử Xem và phát lại bài gần nhất cho đại ca!');
-        confirmSuccess(
-          'Phát Lịch Sử Xem',
-          'Dạ, em mở lịch sử xem và phát bài gần nhất cho đại ca ngay ạ!'
-        );
-        return true;
-      }
-
-      if (matchesAny(cmd, ['bài trước', 'quay lại bài trước', 'lùi bài', 'nghe lại bài trước'])) {
-        onPlayMusic('__PREV_TRACK__', true);
-        onSpeechBubble('Em đã quay lại bài hát trước cho đại ca!');
-        confirmSuccess('Quay lại bài trước');
-        return true;
-      }
-
-      const extractedSong = extractSongQuery(cmd);
-      if (extractedSong) {
-        const isGenericLofi = ['lofi', 'lô phi', 'lo fi', 'lô fi', 'thư giãn', 'chill'].includes(
-          extractedSong.toLowerCase()
-        );
-        const finalQuery = isGenericLofi ? 'nhạc lofi chill học bài' : extractedSong;
-        onPlayMusic(finalQuery, true);
-        onSpeechBubble(`Đang tìm và phát bài "${extractedSong}" cho đại ca!`);
-        confirmSuccess(`Phát bài: ${extractedSong}`);
-        return true;
-      }
-
-      if (
-        matchesAny(cmd, [
-          'đổi bài khác',
-          'đổi bài',
-          'mở bài khác',
-          'bật bài khác',
-          'phát bài khác',
-          'nghe bài khác',
-          'chuyển bài',
-          'chuyển bài khác',
-          'qua bài',
-          'qua bài khác',
-          'bài tiếp theo',
-          'bài kế tiếp',
-          'bài sau',
-          'next bài',
-          'đổi nhạc',
-          'đổi nhạc khác',
-          'chuyển nhạc'
-        ])
-      ) {
-        onPlayMusic('__NEXT_TRACK__', true);
-        onSpeechBubble('Em đã đổi sang bài hát khác cho đại ca rồi ạ!');
-        confirmSuccess('Đổi sang bài khác');
-        return true;
-      }
-
-      // =========================================================================
-      // 7. GENERAL MUSIC TAB NAVIGATION ("mở nhạc lofi", "bật nhạc")
-      // =========================================================================
-      if (
-        matchesAny(cmd, [
-          'nhạc lofi',
-          'lô phi',
-          'lo fi',
-          'lô fi',
-          'lâu phai',
-          'bật nhạc',
-          'mở nhạc',
-          'nghe nhạc',
-          'phát nhạc',
-          'âm nhạc',
-          'vào nhạc'
-        ])
-      ) {
-        onPlayMusic('nhạc lofi chill học bài', true);
-        confirmSuccess('Mở & Phát Nhạc Lofi');
         return true;
       }
 
@@ -3023,7 +2397,7 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
           setLiveTranscript(cleanInterim);
           if (interimFastTimer) clearTimeout(interimFastTimer);
           const interimWords = cleanInterim.split(/\s+/).filter(Boolean).length;
-          if (interimWords <= 3 && !isComplexVoiceCommand(cleanInterim)) {
+          if (interimWords <= 3 && !shouldDeferToAIReasoning(cleanInterim)) {
             const wakeCheck = findWakeWordInPhrase(cleanInterim);
             const isPureWakeOrEmergency =
               (wakeCheck && !wakeCheck.commandAfterWake.trim()) ||
@@ -4061,24 +3435,25 @@ export const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
               {/* Quick Command Guide Cheat-Sheet */}
               {showCommandGuide && (
-                <div className="bg-[#1a1e29] border-2 border-slate-800 rounded-xl p-2.5 text-[11px] space-y-1.5 max-h-52 overflow-y-auto">
+                <div className="bg-[#1a1e29] border-2 border-slate-800 rounded-xl p-2.5 text-[11px] space-y-1.5 max-h-56 overflow-y-auto">
                   <div className="font-black text-amber-300 uppercase tracking-wider text-[10px]">
-                    Mẫu Câu Lệnh Phức Tạp & Tư Duy Đa Tác Vụ (Gemini 3.1 Pro):
+                    Thứ Tự Xử Lý Lệnh Giọng Nói (Tùy chỉnh tại trang Cài Đặt):
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-amber-300">• Lên lịch + Hẹn giờ + Ghi chú:</strong>{' '}
-                    <em>"Ghi vào lịch hôm nay 12 giờ trưa đi ngủ với ghi chú phải đi ngủ đúng giờ, rồi chạy hẹn giờ đếm ngược tới 12 giờ luôn nhé"</em>
+                    <strong className="text-amber-300">1. Mở từng trang (Ưu tiên 1):</strong>{' '}
+                    <em>"Mở cửa hàng", "Mở lịch làm việc", "Mở trang nhạc", "Mở trang cá nhân", "Mở cài đặt", "Mở nhiệm vụ", "Mở phòng chung"</em>
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-amber-300">• Kết hợp Tập trung + Nhạc:</strong>{' '}
-                    <em>"Bật Pomodoro 45 phút chế độ nghiêm túc với lời nhắc nộp báo cáo đồng thời mở nhạc Lofi nhẹ nhàng"</em>
+                    <strong className="text-emerald-300">2. Cài lịch & Hẹn lịch (Ưu tiên 2):</strong>{' '}
+                    <em>"Cài lịch ngày mai 9 giờ sáng họp nhóm với ghi chú mang slide", "Hẹn lịch 15 giờ chiều nay nộp báo cáo", "Cài báo thức 6 giờ 30 sáng", "Hẹn giờ 25 phút"</em>
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-amber-300">• Tư duy chia lịch trình:</strong>{' '}
-                    <em>"Phân tích giúp tôi cách chia thời gian từ 14 giờ đến 17 giờ chiều nay để ôn tập 2 môn và ghi các mốc đó vào lịch làm việc"</em>
+                    <strong className="text-sky-300">3. Bật nhạc & Bài yêu cầu (Ưu tiên 3):</strong>{' '}
+                    <em>"Bật bài Lạc Trôi", "Bật theo bài Nơi Này Có Anh", "Mở nhạc Sơn Tùng", "Bật nhạc", "Đổi bài khác", "Tắt nhạc"</em>
                   </div>
                   <div className="text-slate-300">
-                    <strong className="text-white">• Khẩu lệnh nhanh 0ms:</strong> "Cho pet ăn", "Cho uống nước", "Bật nhạc Lofi", "Tắt nhạc", "Tắt chuông", "Vào phòng chủ đề làm việc".
+                    <strong className="text-violet-300">4. Thú cưng & Đa tác vụ AI:</strong>{' '}
+                    <em>"Cho pet ăn", "Uống nước", "Quán cafe", hoặc câu ghép nối "Cài lịch 14 giờ học bài rồi sau đó mở nhạc Lofi"</em>
                   </div>
                 </div>
               )}

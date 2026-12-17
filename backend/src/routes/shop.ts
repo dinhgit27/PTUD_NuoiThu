@@ -1,10 +1,10 @@
 import { Router, Response } from 'express';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { requireAuth, requireUser, AuthRequest } from '../middleware/auth';
 import { formatItem, formatPetType, safeJsonParse } from '../utils/jsonHelper';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 router.use(requireAuth, requireUser);
 

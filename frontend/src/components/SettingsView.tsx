@@ -12,7 +12,11 @@ import {
   MessageCircleHeart,
   Clock,
   Brain,
-  Music
+  Music,
+  Mic,
+  Compass,
+  CalendarClock,
+  PawPrint
 } from 'lucide-react';
 import { api } from '../services/api';
 import { User, UserPet } from '../types';
@@ -20,6 +24,7 @@ import {
   DEFAULT_PET_CALL_NAME,
   DEFAULT_PET_SELF_NAME,
   PetAddressingConfig,
+  VoiceDefaultMusicMode,
   capitalizeStart,
   extractAddressingFromUser,
   sanitizeAddressingTerm,
@@ -86,8 +91,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // 4. Desktop & Trí nhớ AI
   const [desktopShowBubble, setDesktopShowBubble] = useState(initialAddr.desktopShowBubble);
   const [desktopAutoRoam, setDesktopAutoRoam] = useState(initialAddr.desktopAutoRoam);
+  const [aiEmotionScanEnabled, setAiEmotionScanEnabled] = useState(initialAddr.aiEmotionScanEnabled);
+  const [emotionScanInterval, setEmotionScanInterval] = useState(initialAddr.emotionScanInterval);
   const [aiLearningEnabled, setAiLearningEnabled] = useState(
     currentUser.preference?.aiLearningEnabled ?? true
+  );
+
+  // 5. Cài đặt xử lý giọng nói theo từng mục (Thứ tự ưu tiên: 1. Mở trang -> 2. Cài lịch/Hẹn lịch -> 3. Bật nhạc & Bài yêu cầu -> 4. Thú cưng)
+  const [voiceNavEnabled, setVoiceNavEnabled] = useState(initialAddr.voiceNavEnabled);
+  const [voiceScheduleEnabled, setVoiceScheduleEnabled] = useState(initialAddr.voiceScheduleEnabled);
+  const [voiceDefaultPomodoroMinutes, setVoiceDefaultPomodoroMinutes] = useState(
+    initialAddr.voiceDefaultPomodoroMinutes
+  );
+  const [voiceAutoCountdownOnSchedule, setVoiceAutoCountdownOnSchedule] = useState(
+    initialAddr.voiceAutoCountdownOnSchedule
+  );
+  const [voiceMusicEnabled, setVoiceMusicEnabled] = useState(initialAddr.voiceMusicEnabled);
+  const [voiceDefaultMusicMode, setVoiceDefaultMusicMode] = useState<VoiceDefaultMusicMode>(
+    initialAddr.voiceDefaultMusicMode
+  );
+  const [voiceCustomSongAutoPlay, setVoiceCustomSongAutoPlay] = useState(
+    initialAddr.voiceCustomSongAutoPlay
+  );
+  const [voicePetActionEnabled, setVoicePetActionEnabled] = useState(
+    initialAddr.voicePetActionEnabled
   );
 
   const [saving, setSaving] = useState(false);
@@ -103,6 +130,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setVoiceVolume(addr.voiceVolume);
     setDesktopShowBubble(addr.desktopShowBubble);
     setDesktopAutoRoam(addr.desktopAutoRoam);
+    setAiEmotionScanEnabled(addr.aiEmotionScanEnabled);
+    setEmotionScanInterval(addr.emotionScanInterval);
+    setVoiceNavEnabled(addr.voiceNavEnabled);
+    setVoiceScheduleEnabled(addr.voiceScheduleEnabled);
+    setVoiceDefaultPomodoroMinutes(addr.voiceDefaultPomodoroMinutes);
+    setVoiceAutoCountdownOnSchedule(addr.voiceAutoCountdownOnSchedule);
+    setVoiceMusicEnabled(addr.voiceMusicEnabled);
+    setVoiceDefaultMusicMode(addr.voiceDefaultMusicMode);
+    setVoiceCustomSongAutoPlay(addr.voiceCustomSongAutoPlay);
+    setVoicePetActionEnabled(addr.voicePetActionEnabled);
 
     setPetPersona(currentUser.preference?.petPersona || 'Vui vẻ');
     setSoundEnabled(currentUser.preference?.soundEnabled ?? true);
@@ -144,9 +181,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     quietMode,
     dndStartTime,
     dndEndTime,
-    aiEmotionScanEnabled: false,
-    emotionScanInterval: 30
+    aiEmotionScanEnabled,
+    emotionScanInterval,
+    voiceNavEnabled,
+    voiceScheduleEnabled,
+    voiceDefaultPomodoroMinutes,
+    voiceAutoCountdownOnSchedule,
+    voiceMusicEnabled,
+    voiceDefaultMusicMode,
+    voiceCustomSongAutoPlay,
+    voiceFavMusicGenre: favMusicGenre,
+    voicePetActionEnabled
   });
+
+  // Đồng bộ tức thì cấu hình ưu tiên giọng nói sang thanh Mic trên Web & Desktop khi người dùng bật/tắt từng mục
+  useEffect(() => {
+    setActiveAddressing({
+      voiceNavEnabled,
+      voiceScheduleEnabled,
+      voiceDefaultPomodoroMinutes,
+      voiceAutoCountdownOnSchedule,
+      voiceMusicEnabled,
+      voiceDefaultMusicMode,
+      voiceCustomSongAutoPlay,
+      voiceFavMusicGenre: favMusicGenre,
+      voicePetActionEnabled
+    });
+  }, [
+    voiceNavEnabled,
+    voiceScheduleEnabled,
+    voiceDefaultPomodoroMinutes,
+    voiceAutoCountdownOnSchedule,
+    voiceMusicEnabled,
+    voiceDefaultMusicMode,
+    voiceCustomSongAutoPlay,
+    favMusicGenre,
+    voicePetActionEnabled
+  ]);
+
+  const handleResetVoiceCategories = () => {
+    setVoiceNavEnabled(true);
+    setVoiceScheduleEnabled(true);
+    setVoiceDefaultPomodoroMinutes(25);
+    setVoiceAutoCountdownOnSchedule(true);
+    setVoiceMusicEnabled(true);
+    setVoiceDefaultMusicMode('LOFI_YOUTUBE');
+    setVoiceCustomSongAutoPlay(true);
+    setVoicePetActionEnabled(true);
+  };
 
   const handleTestVoice = async () => {
     const draft = buildDraftAddressing();
@@ -410,14 +492,271 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
 
-        {/* GROUP 2: GIỌNG NÓI & ÂM THANH */}
+        {/* GROUP 2: XỬ LÝ LỆNH GIỌNG NÓI THEO THỨ TỰ ƯU TIÊN (1 -> 2 -> 3) */}
+        <section className="bg-[#fffdfa] border-2 border-slate-900 rounded-2xl shadow-[3px_3px_0px_#0f172a] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-rose-300 border-2 border-slate-900 flex items-center justify-center">
+                <Mic size={16} className="text-slate-900" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  2. Xử Lý Thông Tin Khi Nói — Cài Đặt Từng Mục (Ưu Tiên 1 → 2 → 3)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Hệ thống phân tích câu nói theo đúng thứ tự: <strong>(1) Mở từng trang</strong> →{' '}
+                  <strong>(2) Cài lịch & Hẹn lịch</strong> → <strong>(3) Bật nhạc & Bài yêu cầu</strong>.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetVoiceCategories}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-600 transition"
+              >
+                <RotateCcw size={12} />
+                Khôi phục mục nói
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-slate-900 bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black shadow-[1px_1px_0px_#0f172a] transition disabled:opacity-60"
+              >
+                <Save size={12} />
+                <span>{saving ? 'Đang lưu...' : 'Lưu mục nói'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* MỤC 1: ƯU TIÊN 1 — RA LỆNH MỞ TỪNG TRANG */}
+            <div
+              className={`rounded-xl border-2 p-4 space-y-3 transition ${
+                voiceNavEnabled
+                  ? 'border-slate-900 bg-amber-50/60 shadow-[2px_2px_0px_#0f172a]'
+                  : 'border-slate-200 bg-slate-50 opacity-75'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 border border-slate-900 text-[10px] font-black text-slate-950 uppercase">
+                    <Compass size={11} /> Ưu tiên 1 • Trước tiên
+                  </span>
+                  <h4 className="text-xs font-black text-slate-900">Ra lệnh mở từng trang</h4>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={voiceNavEnabled}
+                  onChange={e => setVoiceNavEnabled(e.target.checked)}
+                  aria-label="Bật ra lệnh mở từng trang"
+                  className="w-4 h-4 accent-slate-900 cursor-pointer mt-1"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Nhận diện trước tiên các khẩu lệnh chuyển trang & mở bảng tiện ích, không bị nhầm sang phát nhạc hay AI Chat.
+              </p>
+
+              <div className="rounded-lg border border-amber-300/80 bg-white p-2.5 space-y-1.5">
+                <div className="text-[10px] font-black uppercase text-amber-800">
+                  Các trang hỗ trợ mở bằng giọng nói:
+                </div>
+                <div className="flex flex-wrap gap-1 text-[10px] font-bold text-slate-700">
+                  {[
+                    'Phòng Thú Cưng',
+                    'Cửa Hàng',
+                    'Phòng Chung',
+                    'Lịch Làm Việc',
+                    'Đồng Hồ Pomodoro',
+                    'Trợ Lý AI',
+                    'Trang Nhạc',
+                    'Xếp Hạng',
+                    'Nhiệm Vụ',
+                    'Trang Cá Nhân',
+                    'Cài Đặt',
+                    'Bạn Bè'
+                  ].map(page => (
+                    <span
+                      key={page}
+                      className="px-1.5 py-0.5 rounded bg-amber-100/80 border border-amber-300 text-slate-800"
+                    >
+                      {page}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-500 pt-0.5">
+                  Mẫu nói: <em>“Mở cửa hàng”</em>, <em>“Mở lịch làm việc”</em>, <em>“Mở trang nhạc”</em>, <em>“Mở trang cá nhân”</em>.
+                </p>
+              </div>
+            </div>
+
+            {/* MỤC 2: ƯU TIÊN 2 — CÀI LỊCH, HẸN LỊCH & ĐỒNG HỒ */}
+            <div
+              className={`rounded-xl border-2 p-4 space-y-3 transition ${
+                voiceScheduleEnabled
+                  ? 'border-slate-900 bg-emerald-50/60 shadow-[2px_2px_0px_#0f172a]'
+                  : 'border-slate-200 bg-slate-50 opacity-75'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-400 border border-slate-900 text-[10px] font-black text-slate-950 uppercase">
+                    <CalendarClock size={11} /> Ưu tiên 2 • Tiếp theo
+                  </span>
+                  <h4 className="text-xs font-black text-slate-900">Cài lịch, Hẹn lịch & Hẹn giờ</h4>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={voiceScheduleEnabled}
+                  onChange={e => setVoiceScheduleEnabled(e.target.checked)}
+                  aria-label="Bật cài lịch và hẹn lịch bằng giọng nói"
+                  className="w-4 h-4 accent-slate-900 cursor-pointer mt-1"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Tự bóc tách thứ/ngày/giờ, nội dung & ghi chú để ghi thẳng vào <strong>Lịch Làm Việc</strong> hoặc đặt báo thức, Pomodoro.
+              </p>
+
+              <div className="space-y-2 rounded-lg border border-emerald-300/80 bg-white p-2.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    Tự đếm ngược khi hẹn lịch có giờ hôm nay
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={voiceAutoCountdownOnSchedule}
+                    disabled={!voiceScheduleEnabled}
+                    onChange={e => setVoiceAutoCountdownOnSchedule(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                  />
+                </label>
+
+                <div className="space-y-1 pt-1 border-t border-slate-100">
+                  <label className="block text-[11px] font-bold text-slate-800">
+                    Phút mặc định khi nói “Bật Pomodoro / Hẹn giờ”
+                  </label>
+                  <select
+                    value={voiceDefaultPomodoroMinutes}
+                    disabled={!voiceScheduleEnabled}
+                    onChange={e => setVoiceDefaultPomodoroMinutes(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900"
+                  >
+                    {[15, 25, 30, 45, 60, 90].map(m => (
+                      <option key={m} value={m}>
+                        {m} phút tập trung
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <p className="text-[10px] text-slate-500 pt-0.5">
+                  Mẫu nói: <em>“Cài lịch ngày mai 9 giờ sáng họp nhóm với ghi chú gửi slide”</em>, <em>“Hẹn lịch 15 giờ chiều nay nộp báo cáo”</em>.
+                </p>
+              </div>
+            </div>
+
+            {/* MỤC 3: ƯU TIÊN 3 — BẬT NHẠC & BẬT THEO BÀI YÊU CẦU */}
+            <div
+              className={`rounded-xl border-2 p-4 space-y-3 transition ${
+                voiceMusicEnabled
+                  ? 'border-slate-900 bg-sky-50/60 shadow-[2px_2px_0px_#0f172a]'
+                  : 'border-slate-200 bg-slate-50 opacity-75'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-400 border border-slate-900 text-[10px] font-black text-slate-950 uppercase">
+                    <Music size={11} /> Ưu tiên 3 • Sau đó
+                  </span>
+                  <h4 className="text-xs font-black text-slate-900">Bật nhạc & Bật theo bài yêu cầu</h4>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={voiceMusicEnabled}
+                  onChange={e => setVoiceMusicEnabled(e.target.checked)}
+                  aria-label="Bật điều khiển nhạc và bài hát yêu cầu"
+                  className="w-4 h-4 accent-slate-900 cursor-pointer mt-1"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Ưu tiên bắt chính xác <strong>tên bài hát / ca sĩ yêu cầu</strong> trước, sau đó mới xử lý lệnh bật nhạc mặc định.
+              </p>
+
+              <div className="space-y-2 rounded-lg border border-sky-300/80 bg-white p-2.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    Tìm & phát ngay theo tên bài / ca sĩ yêu cầu
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={voiceCustomSongAutoPlay}
+                    disabled={!voiceMusicEnabled}
+                    onChange={e => setVoiceCustomSongAutoPlay(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-slate-900 cursor-pointer"
+                  />
+                </label>
+
+                <div className="space-y-1 pt-1 border-t border-slate-100">
+                  <label className="block text-[11px] font-bold text-slate-800">
+                    Khi nói “Bật nhạc / Mở nhạc” chung sẽ phát:
+                  </label>
+                  <select
+                    value={voiceDefaultMusicMode}
+                    disabled={!voiceMusicEnabled}
+                    onChange={e => setVoiceDefaultMusicMode(e.target.value as VoiceDefaultMusicMode)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900"
+                  >
+                    <option value="LOFI_YOUTUBE">Nhạc YouTube theo thể loại ({favMusicGenre})</option>
+                    <option value="FAVORITES">Playlist Yêu Thích đã lưu</option>
+                    <option value="WEB_BGM">Nhạc nền Web nhẹ nhàng</option>
+                  </select>
+                </div>
+
+                <p className="text-[10px] text-slate-500 pt-0.5">
+                  Mẫu nói: <em>“Bật bài Lạc Trôi”</em>, <em>“Bật theo bài Nơi Này Có Anh”</em>, <em>“Mở nhạc Sơn Tùng”</em>, <em>“Bật nhạc”</em>, <em>“Tắt nhạc”</em>.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* MỤC 4 PHỤ TRỢ: TƯƠNG TÁC & CHĂM SÓC THÚ CƯNG */}
+          <div className="rounded-xl border-2 border-slate-200 bg-slate-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-violet-200 border border-slate-900 flex items-center justify-center shrink-0">
+                <PawPrint size={14} className="text-slate-900" />
+              </div>
+              <div>
+                <div className="text-xs font-black text-slate-900">
+                  Mục phụ trợ (Sau 3 mục chính): Chăm sóc thú cưng, đổi cảnh phòng & hỏi đáp nhanh
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Cho ăn, uống nước, vuốt ve, đổi bối cảnh (Quán Cafe, Vườn Xuân, Góc Zen, Bãi Biển), hỏi mấy giờ, kể chuyện vui.
+                </div>
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-black text-slate-800 cursor-pointer">
+              <span>{voicePetActionEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+              <input
+                type="checkbox"
+                checked={voicePetActionEnabled}
+                onChange={e => setVoicePetActionEnabled(e.target.checked)}
+                className="w-4 h-4 accent-slate-900 cursor-pointer"
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* GROUP 3: GIỌNG NÓI & ÂM THANH */}
         <section className="bg-[#fffdfa] border-2 border-slate-900 rounded-2xl shadow-[3px_3px_0px_#0f172a] p-5 space-y-4">
           <div className="flex items-center gap-2.5 border-b border-slate-200 pb-3">
             <div className="w-8 h-8 rounded-lg bg-sky-300 border-2 border-slate-900 flex items-center justify-center">
               <Volume2 size={16} className="text-slate-900" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-900">2. Giọng Nói & Âm Thanh</h3>
+              <h3 className="text-sm font-black text-slate-900">3. Giọng Đọc TTS & Âm Lượng</h3>
               <p className="text-[11px] text-slate-500">Điều chỉnh âm lượng giọng đọc TTS, hiệu ứng và thể loại nhạc mặc định.</p>
             </div>
           </div>
@@ -479,7 +818,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Bell size={16} className="text-slate-900" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-900">3. Nhắc Nhở Sức Khỏe & Không Làm Phiền</h3>
+              <h3 className="text-sm font-black text-slate-900">4. Nhắc Nhở Sức Khỏe & Không Làm Phiền</h3>
               <p className="text-[11px] text-slate-500">Tùy chỉnh tần suất nhắc uống nước, vận động và khung giờ yên tĩnh.</p>
             </div>
           </div>
@@ -555,7 +894,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Monitor size={16} className="text-slate-900" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-900">4. Cửa Sổ Nổi Desktop & Trí Nhớ AI</h3>
+              <h3 className="text-sm font-black text-slate-900">5. Cửa Sổ Nổi Desktop & Trí Nhớ AI</h3>
               <p className="text-[11px] text-slate-500">Quản lý hiển thị thú nổi trên màn hình và khả năng ghi nhớ của AI.</p>
             </div>
           </div>

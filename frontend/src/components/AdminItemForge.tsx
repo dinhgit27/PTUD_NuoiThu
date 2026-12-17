@@ -611,7 +611,9 @@ export const AdminItemForge: React.FC<AdminItemForgeProps> = ({ petTypes: initia
                             alt=""
                             className="w-5 h-5 object-contain"
                             onError={e => {
-                              (e.currentTarget as HTMLImageElement).src = '/sprites/default_pet.png';
+                              const img = e.currentTarget as HTMLImageElement;
+                              img.onerror = null;
+                              img.src = '/sprites/cat_default_preview.png';
                             }}
                           />
                           <span className="truncate">{pet.name}</span>

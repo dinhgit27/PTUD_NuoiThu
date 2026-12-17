@@ -168,10 +168,12 @@ export interface User {
 }
 
 export type MainRoomType = 'RELAX' | 'FOCUS';
-export type RoomTopicId = 'RELAX' | 'FOCUS' | 'WORK' | 'STUDY' | 'CHILL' | 'CREATIVE' | 'SOCIAL';
+export type CoreRoomTopicId = 'WORK' | 'STUDY' | 'CHILL' | 'CREATIVE' | 'SOCIAL';
+export type RoomTopicId = CoreRoomTopicId | 'RELAX' | 'FOCUS';
+export type RoomMemberRole = 'OWNER' | 'DEPUTY' | 'MEMBER' | 'VISITOR' | 'NONE';
 
 export interface RoomCategoryInfo {
-  id: RoomTopicId;
+  id: CoreRoomTopicId;
   label: string;
   icon: string;
   description: string;
@@ -182,12 +184,20 @@ export interface PublicRoom {
   id: string;
   name: string;
   inviteCode: string;
+  isSystemRoom?: boolean;
+  hasPassword?: boolean;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  ownerAvatar?: string | null;
+  myRole?: RoomMemberRole;
+  isMainRoom?: boolean;
+  isVisiting?: boolean;
   roomType?: MainRoomType;
   typeLabel?: string;
   typeIcon?: string;
   typeBadgeClass?: string;
   typeDescription?: string;
-  themeId?: RoomTopicId;
+  themeId?: CoreRoomTopicId;
   themeLabel: string;
   themeIcon: string;
   workHours?: string;
@@ -195,6 +205,7 @@ export interface PublicRoom {
   gardenExp: number;
   likesCount: number;
   memberCount: number;
+  visitorCount?: number;
   hasLiked?: boolean;
   rank?: number;
   isHot?: boolean;
@@ -231,11 +242,67 @@ export interface GardenBackground {
   isActive: boolean;
 }
 
+export type OrnamentStyle = string;
+
+export interface GardenTreeTypeItem {
+  id: string;
+  name: string;
+  description: string;
+  spriteSheetUrl: string;
+  columns: number;
+  rows: number;
+  fps: number;
+  slotCount: number;
+  isActive: boolean;
+  isDefault: boolean;
+}
+
+export interface GardenOrnamentCatalogItem {
+  id: string;
+  label: string;
+  imageUrl: string;
+  isActive: boolean;
+  isDefault: boolean;
+}
+
+export interface GardenTreeOrnament {
+  id: string;
+  userId: string;
+  userName: string;
+  style: OrnamentStyle;
+  slot: number;
+  wish: string;
+  hearts: number;
+  createdAt: string;
+  isMine: boolean;
+  canRemove?: boolean;
+  hasBlessed: boolean;
+}
+
 export interface SharedGardenData {
+  treeFeatureEnabled?: boolean;
+  roomTreeEnabled?: boolean;
+  treeVisible?: boolean;
+  activeTreeType?: GardenTreeTypeItem | null;
+  availableTreeTypes?: GardenTreeTypeItem[];
+  ornamentCatalog?: GardenOrnamentCatalogItem[];
+  allOrnamentCatalog?: GardenOrnamentCatalogItem[];
+  ornaments?: GardenTreeOrnament[];
+  ornamentSlots?: number;
   departmentId: string;
   departmentName: string;
   inviteCode?: string;
-  themeId?: RoomTopicId;
+  isSystemRoom?: boolean;
+  hasPassword?: boolean;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  myRole?: RoomMemberRole;
+  isVisitor?: boolean;
+  canContribute?: boolean;
+  canManageRoom?: boolean;
+  canModerateMembers?: boolean;
+  canChangeBackground?: boolean;
+  themeId?: CoreRoomTopicId;
   themeLabel?: string;
   themeIcon?: string;
   likesCount?: number;

@@ -262,17 +262,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     : 'Thành viên mới';
 
   const modalContent = (
-    <div className={`bg-slate-900 rounded-2xl w-full flex flex-col text-slate-100 overflow-hidden ${
+    <div className={`bg-[#fffcf7] rounded-2xl w-full flex flex-col text-slate-900 overflow-hidden ${
       isModal
-        ? 'border border-slate-700/80 shadow-2xl max-w-2xl max-h-[92vh]'
+        ? 'border-3 border-slate-950 shadow-[5px_5px_0px_#0f172a] max-w-2xl max-h-[92vh]'
         : 'border-3 border-slate-950 shadow-[5px_5px_0px_#0f172a] max-w-6xl mx-auto'
     }`}>
       {/* Modal Top Header with Hero Gradient */}
-      <div className="relative bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 px-6 pt-6 pb-5 border-b border-white/10">
+      <div className="relative bg-[#2d364c] px-6 pt-6 pb-5 border-b-2 border-slate-950">
         {isModal && onClose && (
           <button
             onClick={onClose}
-            className="absolute top-4 right-4 p-2 text-slate-300 hover:text-white bg-white/10 hover:bg-white/20 rounded-xl transition cursor-pointer"
+            className="absolute top-4 right-4 p-2 text-slate-200 hover:text-slate-950 bg-white/10 hover:bg-amber-400 border-2 border-slate-950 rounded-xl transition cursor-pointer"
             title="Đóng"
           >
             <X size={18} />
@@ -282,13 +282,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4">
             {/* Main Interactive Avatar */}
             <div className="relative group">
-              <div className="w-20 h-20 sm:w-22 sm:h-22 rounded-2xl overflow-hidden bg-gradient-to-tr from-blue-600 via-indigo-600 to-amber-400 p-0.5 shadow-xl">
-                <div className="w-full h-full bg-slate-900 rounded-[14px] flex items-center justify-center overflow-hidden">
+              <div className="w-20 h-20 sm:w-22 sm:h-22 rounded-xl overflow-hidden bg-amber-400 p-1 border-2 border-slate-950 shadow-[3px_3px_0px_#000]">
+                <div className="w-full h-full bg-[#23293a] rounded-lg flex items-center justify-center overflow-hidden">
                   {avatarUrl ? (
                     <img
                       src={avatarUrl}
                       alt={fullName}
-                      className="w-full h-full object-cover rounded-[14px]"
+                      className="w-full h-full object-cover rounded-lg"
                       onError={(e) => {
                         // Fallback on broken image
                         (e.target as HTMLElement).style.display = 'none';
@@ -306,7 +306,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="absolute -bottom-1 -right-1 p-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl shadow-lg border-2 border-slate-900 transition cursor-pointer group-hover:scale-105"
+                className="absolute -bottom-1 -right-1 p-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl shadow-[2px_2px_0px_#000] border-2 border-slate-950 transition cursor-pointer group-hover:scale-105"
                 title="Tải ảnh mới từ máy tính"
               >
                 {isUploadingAvatar ? (
@@ -320,21 +320,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             {/* Profile Hero Info */}
             <div className="text-center sm:text-left flex-1 min-w-0">
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1">
-                <h2 className="text-xl sm:text-2xl font-extrabold text-white truncate max-w-xs sm:max-w-md">
+                <h2 className="text-xl sm:text-2xl font-black text-white truncate max-w-xs sm:max-w-md">
                   {fullName || 'Người dùng'}
                 </h2>
-                <span className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full border ${
+                <span className={`px-2.5 py-0.5 text-[11px] font-black rounded-full border-2 border-slate-950 shadow-[2px_2px_0px_#000] ${
                   currentUser.role === 'ADMIN'
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                    : 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-sky-300 text-slate-950'
                 }`}>
                   {currentUser.role === 'ADMIN' ? 'Quản trị viên' : 'Thành viên'}
                 </span>
               </div>
 
-              <div className="text-xs text-blue-200/80 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 mb-2">
+              <div className="text-xs text-slate-300 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 mb-2">
                 <span className="flex items-center gap-1">
-                  <Mail size={12} className="text-blue-300" /> {currentUser.email}
+                  <Mail size={12} className="text-amber-300" /> {currentUser.email}
                 </span>
                 {currentUser.department && (
                   <span className="flex items-center gap-1">
@@ -351,13 +351,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         </div>
 
         {/* Navigation Tabs Bar */}
-        <div className="flex border-b border-slate-700/80 bg-slate-900/90 px-4 gap-1 overflow-x-auto scrollbar-none">
+        <div className="flex border-b-2 border-slate-950 bg-[#f4ecdd] px-4 gap-1 overflow-x-auto scrollbar-none">
           <button
             onClick={() => setActiveTab('INFO')}
-            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2.5 text-xs font-black border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'INFO'
-                ? 'border-amber-400 text-amber-300 bg-white/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                ? 'border-slate-950 text-slate-950 bg-amber-300'
+                : 'border-transparent text-slate-600 hover:text-slate-950 hover:bg-amber-100'
             }`}
           >
             <UserIcon size={14} /> Thông tin & Avatar
@@ -365,10 +365,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           <button
             onClick={() => setActiveTab('PASSWORD')}
-            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2.5 text-xs font-black border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'PASSWORD'
-                ? 'border-amber-400 text-amber-300 bg-white/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                ? 'border-slate-950 text-slate-950 bg-amber-300'
+                : 'border-transparent text-slate-600 hover:text-slate-950 hover:bg-amber-100'
             }`}
           >
             <KeyRound size={14} /> Đổi mật khẩu
@@ -376,10 +376,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           <button
             onClick={() => setActiveTab('PREFERENCES')}
-            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2.5 text-xs font-black border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'PREFERENCES'
-                ? 'border-amber-400 text-amber-300 bg-white/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                ? 'border-slate-950 text-slate-950 bg-amber-300'
+                : 'border-transparent text-slate-600 hover:text-slate-950 hover:bg-amber-100'
             }`}
           >
             <Palette size={14} /> Sở thích & Tiện ích
@@ -388,10 +388,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {userPet && (
             <button
               onClick={() => setActiveTab('PET')}
-              className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-2.5 text-xs font-black border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'PET'
-                  ? 'border-amber-400 text-amber-300 bg-white/5'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                  ? 'border-slate-950 text-slate-950 bg-amber-300'
+                  : 'border-transparent text-slate-600 hover:text-slate-950 hover:bg-amber-100'
               }`}
             >
               <Heart size={14} /> Thú cưng ({userPet.name})
@@ -401,18 +401,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         {/* Global Toast / Notification Bar */}
         {message && (
-          <div className={`mx-4 mt-3 px-3.5 py-2.5 rounded-xl border flex items-center gap-2 text-xs font-medium animate-in slide-in-from-top-2 ${
+          <div className={`mx-4 mt-3 px-3.5 py-2.5 rounded-xl border-2 shadow-[2px_2px_0px_#0f172a] flex items-center gap-2 text-xs font-bold animate-in slide-in-from-top-2 ${
             message.type === 'success'
-              ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-200'
-              : 'bg-rose-950/80 border-rose-500/40 text-rose-200'
+              ? 'bg-emerald-100 border-slate-950 text-emerald-900'
+              : 'bg-rose-100 border-slate-950 text-rose-900'
           }`}>
             {message.type === 'success' ? (
-              <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+              <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
             ) : (
-              <AlertCircle size={15} className="text-rose-400 shrink-0" />
+              <AlertCircle size={15} className="text-rose-600 shrink-0" />
             )}
             <span className="flex-1">{message.text}</span>
-            <button onClick={() => setMessage(null)} className="text-slate-400 hover:text-white">
+            <button onClick={() => setMessage(null)} className="text-slate-500 hover:text-slate-900">
               <X size={13} />
             </button>
           </div>
@@ -428,15 +428,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             <form onSubmit={handleSaveInfo} className="space-y-6">
               
               {/* Profile fields */}
-              <div className="bg-slate-800/60 rounded-xl p-4 border border-slate-700/60 space-y-4">
-                <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+              <div className="bg-white rounded-xl p-4 border-2 border-slate-950 shadow-[3px_3px_0px_#0f172a] space-y-4">
+                <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                   <UserIcon size={14} /> Thông tin định danh
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Họ và tên hiển thị <span className="text-amber-400">*</span>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Họ và tên hiển thị <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
                       <input
@@ -444,15 +444,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
                         placeholder="Nhập họ và tên của bạn"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-amber-400 transition"
+                        className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl pl-9 pr-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300 transition"
                         required
                       />
-                      <UserIcon size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                      <UserIcon size={15} className="absolute left-3 top-2.5 text-slate-500" />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
                       Địa chỉ Email
                     </label>
                     <div className="relative">
@@ -460,7 +460,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         type="email"
                         value={currentUser.email}
                         disabled
-                        className="w-full bg-slate-900/60 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-sm text-slate-400 cursor-not-allowed"
+                        className="w-full bg-slate-100 border-2 border-slate-300 rounded-xl pl-9 pr-3 py-2 text-sm text-slate-500 cursor-not-allowed"
                       />
                       <Mail size={15} className="absolute left-3 top-2.5 text-slate-500" />
                     </div>
@@ -470,12 +470,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
                       Phòng ban / Đơn vị
                     </label>
-                    <div className="bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-300 flex items-center justify-between">
+                    <div className="bg-slate-100 border-2 border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-700 flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
-                        <Building size={14} className="text-blue-400" />
+                        <Building size={14} className="text-sky-600" />
                         {currentUser.department?.name || 'Chưa tham gia phòng ban'}
                       </span>
                       {currentUser.department && onNavigateTab && (
@@ -485,7 +485,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             onClose?.();
                             onNavigateTab('GARDEN');
                           }}
-                          className="text-xs text-amber-300 hover:text-amber-200 hover:underline cursor-pointer"
+                          className="text-xs font-bold text-amber-700 hover:text-amber-900 hover:underline cursor-pointer"
                         >
                           Đến Vườn
                         </button>
@@ -494,11 +494,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
                       Vai trò hệ thống
                     </label>
-                    <div className="bg-slate-900/60 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-300 flex items-center gap-1.5">
-                      <ShieldCheck size={14} className="text-emerald-400" />
+                    <div className="bg-slate-100 border-2 border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-700 flex items-center gap-1.5">
+                      <ShieldCheck size={14} className="text-emerald-600" />
                       <span>{currentUser.role === 'ADMIN' ? 'Quản trị viên (Admin Console)' : 'Nhân viên / Người dùng'}</span>
                     </div>
                   </div>
@@ -506,9 +506,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
 
               {/* Avatar Chooser Section */}
-              <div className="bg-slate-800/60 rounded-xl p-4 border border-slate-700/60 space-y-4">
+              <div className="bg-white rounded-xl p-4 border-2 border-slate-950 shadow-[3px_3px_0px_#0f172a] space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                     <Camera size={14} /> Tùy chỉnh Ảnh Đại Diện (Avatar)
                   </h3>
 
@@ -516,7 +516,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <button
                       type="button"
                       onClick={handleRemoveAvatar}
-                      className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1 transition cursor-pointer"
+                      className="text-xs text-rose-600 hover:text-rose-700 font-bold flex items-center gap-1 transition cursor-pointer"
                     >
                       <Trash2 size={13} /> Gỡ avatar về chữ cái
                     </button>
@@ -524,13 +524,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
 
                 {/* Option 1: File Upload */}
-                <div className="flex flex-col sm:flex-row items-center gap-3 p-3 bg-slate-900/80 rounded-xl border border-slate-700/50">
-                  <div className="w-12 h-12 rounded-xl bg-blue-950/80 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                <div className="flex flex-col sm:flex-row items-center gap-3 p-3 bg-amber-50 rounded-xl border-2 border-slate-950">
+                  <div className="w-12 h-12 rounded-xl bg-sky-200 border-2 border-slate-950 flex items-center justify-center text-slate-900 shrink-0">
                     <Upload size={20} />
                   </div>
                   <div className="flex-1 text-center sm:text-left">
-                    <div className="text-xs font-bold text-white">Tải ảnh đại diện từ thiết bị của bạn</div>
-                    <div className="text-[11px] text-slate-400">Hỗ trợ định dạng PNG, JPG, JPEG, WEBP hoặc GIF (Tối đa 10MB)</div>
+                    <div className="text-xs font-black text-slate-900">Tải ảnh đại diện từ thiết bị của bạn</div>
+                    <div className="text-[11px] text-slate-500">Hỗ trợ định dạng PNG, JPG, JPEG, WEBP hoặc GIF (Tối đa 10MB)</div>
                   </div>
                   <div>
                     <input
@@ -544,7 +544,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       disabled={isUploadingAvatar}
-                      className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 transition cursor-pointer"
+                      className="px-3.5 py-1.5 bg-[#2d364c] hover:bg-[#424f6d] disabled:opacity-50 text-amber-300 font-black text-xs rounded-xl border-2 border-slate-950 shadow-[0_2px_0_#0f172a] active:translate-y-[1px] active:shadow-none flex items-center gap-1.5 transition cursor-pointer"
                     >
                       {isUploadingAvatar ? (
                         <>
@@ -561,9 +561,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                 {/* Option 2: 16 Cute Presets */}
                 <div>
-                  <div className="text-xs font-semibold text-slate-300 mb-2 flex items-center justify-between">
+                  <div className="text-xs font-semibold text-slate-700 mb-2 flex items-center justify-between">
                     <span>Bộ sưu tập Avatar Pixel ngộ nghĩnh:</span>
-                    <span className="text-[11px] text-slate-400">Bấm để áp dụng nhanh</span>
+                    <span className="text-[11px] text-slate-500">Bấm để áp dụng nhanh</span>
                   </div>
 
                   <div className="grid grid-cols-4 sm:grid-cols-8 gap-2.5">
@@ -577,8 +577,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           title={preset.name}
                           className={`relative p-1 rounded-xl transition cursor-pointer flex flex-col items-center group ${
                             isSelected
-                              ? 'bg-amber-400/20 ring-2 ring-amber-400 scale-105'
-                              : 'bg-slate-900 hover:bg-slate-700/80 border border-slate-700/60'
+                              ? 'bg-amber-200 border-2 border-slate-950 shadow-[2px_2px_0px_#0f172a] scale-105'
+                              : 'bg-white hover:bg-amber-100 border-2 border-slate-300 hover:border-slate-950'
                           }`}
                         >
                           <img
@@ -587,11 +587,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             className="w-10 h-10 rounded-lg object-contain"
                             loading="lazy"
                           />
-                          <span className="text-[9px] text-slate-300 truncate w-full text-center mt-1 group-hover:text-amber-300">
+                          <span className="text-[9px] text-slate-700 truncate w-full text-center mt-1 group-hover:text-amber-700 font-bold">
                             {preset.name.split(' ')[0]}
                           </span>
                           {isSelected && (
-                            <span className="absolute -top-1 -right-1 bg-amber-400 text-slate-950 rounded-full p-0.5 shadow-xs">
+                            <span className="absolute -top-1.5 -right-1.5 bg-amber-400 text-slate-950 rounded-full p-0.5 border-2 border-slate-950">
                               <Check size={10} strokeWidth={3} />
                             </span>
                           )}
@@ -603,7 +603,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                 {/* Option 3: Custom image link */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     Hoặc nhập liên kết ảnh (Image URL) trực tuyến:
                   </label>
                   <div className="flex gap-2">
@@ -613,14 +613,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         value={customAvatarInput}
                         onChange={(e) => setCustomAvatarInput(e.target.value)}
                         placeholder="https://example.com/avatar.png"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 transition"
+                        className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300 transition"
                       />
-                      <LinkIcon size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                      <LinkIcon size={14} className="absolute left-3 top-2.5 text-slate-500" />
                     </div>
                     <button
                       type="button"
                       onClick={handleApplyCustomUrl}
-                      className="px-3.5 py-2 bg-slate-700 hover:bg-slate-600 text-xs font-semibold rounded-xl text-white transition cursor-pointer"
+                      className="px-3.5 py-2 bg-[#2d364c] hover:bg-[#424f6d] text-xs font-black rounded-xl text-amber-300 border-2 border-slate-950 shadow-[0_2px_0_#0f172a] active:translate-y-[1px] active:shadow-none transition cursor-pointer"
                     >
                       Dùng link
                     </button>
@@ -633,7 +633,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-bold text-sm rounded-xl shadow-lg flex items-center gap-2 transition cursor-pointer"
+                  className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-black text-sm rounded-xl border-2 border-slate-950 shadow-[0_3px_0_#0f172a] active:translate-y-[2px] active:shadow-none flex items-center gap-2 transition cursor-pointer"
                 >
                   {saving ? (
                     <>
@@ -654,15 +654,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {/* ======================================================== */}
           {activeTab === 'PASSWORD' && (
             <form onSubmit={handleChangePassword} className="space-y-5">
-              <div className="bg-slate-800/60 rounded-xl p-4 border border-slate-700/60 space-y-4">
-                <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+              <div className="bg-white rounded-xl p-4 border-2 border-slate-950 shadow-[3px_3px_0px_#0f172a] space-y-4">
+                <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                   <Lock size={14} /> Thay đổi mật khẩu đăng nhập
                 </h3>
 
                 {/* Old Password */}
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Mật khẩu hiện tại <span className="text-amber-400">*</span>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Mật khẩu hiện tại <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
                     <input
@@ -670,14 +670,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       value={oldPassword}
                       onChange={(e) => setOldPassword(e.target.value)}
                       placeholder="Nhập mật khẩu bạn đang dùng"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-10 py-2 text-sm text-white focus:outline-none focus:border-amber-400 transition"
+                      className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl pl-9 pr-10 py-2 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300 transition"
                       required
                     />
-                    <KeyRound size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                    <KeyRound size={15} className="absolute left-3 top-2.5 text-slate-500" />
                     <button
                       type="button"
                       onClick={() => setShowOldPassword(!showOldPassword)}
-                      className="absolute right-3 top-2.5 text-slate-400 hover:text-white"
+                      className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-900"
                     >
                       {showOldPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
@@ -687,8 +687,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 {/* New Password */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Mật khẩu mới <span className="text-amber-400">*</span>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Mật khẩu mới <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
                       <input
@@ -696,15 +696,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         placeholder="Tối thiểu 6 ký tự"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-10 py-2 text-sm text-white focus:outline-none focus:border-amber-400 transition"
+                        className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl pl-9 pr-10 py-2 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300 transition"
                         required
                         minLength={6}
                       />
-                      <Lock size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                      <Lock size={15} className="absolute left-3 top-2.5 text-slate-500" />
                       <button
                         type="button"
                         onClick={() => setShowNewPassword(!showNewPassword)}
-                        className="absolute right-3 top-2.5 text-slate-400 hover:text-white"
+                        className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-900"
                       >
                         {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                       </button>
@@ -712,8 +712,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Xác nhận mật khẩu mới <span className="text-amber-400">*</span>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Xác nhận mật khẩu mới <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
                       <input
@@ -721,14 +721,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Nhập lại mật khẩu mới"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-10 py-2 text-sm text-white focus:outline-none focus:border-amber-400 transition"
+                        className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl pl-9 pr-10 py-2 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300 transition"
                         required
                       />
-                      <Shield size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                      <Shield size={15} className="absolute left-3 top-2.5 text-slate-500" />
                       <button
                         type="button"
                         onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="absolute right-3 top-2.5 text-slate-400 hover:text-white"
+                        className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-900"
                       >
                         {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                       </button>
@@ -737,11 +737,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
 
                 {/* Password strength tips */}
-                <div className="bg-slate-900/60 rounded-xl p-3 border border-slate-800 text-xs text-slate-400 space-y-1">
-                  <div className="font-semibold text-slate-300 flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-amber-400" /> Tiêu chuẩn mật khẩu an toàn:
+                <div className="bg-amber-50 rounded-xl p-3 border-2 border-amber-300 text-xs text-slate-600 space-y-1">
+                  <div className="font-semibold text-slate-700 flex items-center gap-1.5">
+                    <Sparkles size={13} className="text-amber-600" /> Tiêu chuẩn mật khẩu an toàn:
                   </div>
-                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-400 pl-1">
+                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-500 pl-1">
                     <li>Có độ dài ít nhất từ 6 ký tự trở lên</li>
                     <li>Nên kết hợp chữ cái viết hoa, chữ thường và chữ số</li>
                     <li>Không sử dụng ngày sinh hoặc thông tin cá nhân dễ đoán</li>
@@ -753,7 +753,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-sm rounded-xl shadow-lg flex items-center gap-2 transition cursor-pointer"
+                  className="px-5 py-2.5 bg-[#2d364c] hover:bg-[#424f6d] disabled:opacity-50 text-amber-300 font-black text-sm rounded-xl border-2 border-slate-950 shadow-[0_3px_0_#0f172a] active:translate-y-[2px] active:shadow-none flex items-center gap-2 transition cursor-pointer"
                 >
                   {saving ? (
                     <>
@@ -774,13 +774,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {/* ======================================================== */}
           {activeTab === 'PREFERENCES' && (
             <form onSubmit={handleSavePreferences} className="space-y-5">
-              <div className="bg-slate-800/60 rounded-xl p-4 border border-slate-700/60 space-y-4">
-                <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+              <div className="bg-white rounded-xl p-4 border-2 border-slate-950 shadow-[3px_3px_0px_#0f172a] space-y-4">
+                <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                   <Palette size={14} /> Phong cách & Trợ lý ảo AI
                 </h3>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-2">
                     Tính cách của Bạn Đồng Hành AI / Thú Cưng:
                   </label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -794,15 +794,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         key={item.id}
                         type="button"
                         onClick={() => setPetPersona(item.id)}
-                        className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                        className={`p-3 rounded-xl border-2 text-left transition cursor-pointer flex flex-col justify-between ${
                           petPersona === item.id
-                            ? 'bg-amber-400/20 border-amber-400 text-white ring-1 ring-amber-400'
-                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-700/60'
+                            ? 'bg-amber-200 border-slate-950 text-slate-900 shadow-[2px_2px_0px_#0f172a]'
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-amber-50 hover:border-slate-950'
                         }`}
                       >
                         <div className="text-lg mb-1">{item.icon}</div>
                         <div className="font-bold text-xs">{item.id}</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">{item.desc}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">{item.desc}</div>
                       </button>
                     ))}
                   </div>
@@ -810,13 +810,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
                       Dòng nhạc tập trung yêu thích
                     </label>
                     <select
                       value={favMusicGenre}
                       onChange={(e) => setFavMusicGenre(e.target.value)}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                      className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300"
                     >
                       <option value="Lo-fi Hip Hop">Lo-fi Hip Hop Chill</option>
                       <option value="Piano Classical">Piano Cổ Điển Thư Giãn</option>
@@ -827,13 +827,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
                       Nhắc uống nước định kỳ
                     </label>
                     <select
                       value={hydrationInterval}
                       onChange={(e) => setHydrationInterval(Number(e.target.value))}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                      className="w-full bg-[#fffcf7] border-2 border-slate-900 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300"
                     >
                       <option value={30}>Mỗi 30 phút một lần</option>
                       <option value={45}>Mỗi 45 phút (Khuyên dùng)</option>
@@ -844,13 +844,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
 
                 {/* Toggles */}
-                <div className="pt-2 border-t border-slate-700/60 space-y-3">
-                  <label className="flex items-center justify-between p-2.5 bg-slate-900/60 rounded-xl border border-slate-800 cursor-pointer hover:bg-slate-900">
+                <div className="pt-2 border-t-2 border-slate-200 space-y-3">
+                  <label className="flex items-center justify-between p-2.5 bg-amber-50 rounded-xl border-2 border-slate-950 cursor-pointer hover:bg-amber-100">
                     <div className="flex items-center gap-2">
-                      <Volume2 size={16} className="text-amber-400" />
+                      <Volume2 size={16} className="text-amber-600" />
                       <div>
-                        <div className="text-xs font-semibold text-white">Hiệu ứng âm thanh & Nhạc</div>
-                        <div className="text-[10px] text-slate-400">Bật âm thanh khi click, tương tác và hoàn thành phiên Pomodoro</div>
+                        <div className="text-xs font-bold text-slate-900">Hiệu ứng âm thanh & Nhạc</div>
+                        <div className="text-[10px] text-slate-500">Bật âm thanh khi click, tương tác và hoàn thành phiên Pomodoro</div>
                       </div>
                     </div>
                     <input
@@ -861,12 +861,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     />
                   </label>
 
-                  <label className="flex items-center justify-between p-2.5 bg-slate-900/60 rounded-xl border border-slate-800 cursor-pointer hover:bg-slate-900">
+                  <label className="flex items-center justify-between p-2.5 bg-amber-50 rounded-xl border-2 border-slate-950 cursor-pointer hover:bg-amber-100">
                     <div className="flex items-center gap-2">
-                      <Bell size={16} className="text-blue-400" />
+                      <Bell size={16} className="text-sky-600" />
                       <div>
-                        <div className="text-xs font-semibold text-white">Chế độ tập trung yên tĩnh (Quiet Mode)</div>
-                        <div className="text-[10px] text-slate-400">Ẩn bớt bong bóng lời thoại của thú cưng khi đang tập trung làm việc</div>
+                        <div className="text-xs font-bold text-slate-900">Chế độ tập trung yên tĩnh (Quiet Mode)</div>
+                        <div className="text-[10px] text-slate-500">Ẩn bớt bong bóng lời thoại của thú cưng khi đang tập trung làm việc</div>
                       </div>
                     </div>
                     <input
@@ -883,7 +883,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-bold text-sm rounded-xl shadow-lg flex items-center gap-2 transition cursor-pointer"
+                  className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-black text-sm rounded-xl border-2 border-slate-950 shadow-[0_3px_0_#0f172a] active:translate-y-[2px] active:shadow-none flex items-center gap-2 transition cursor-pointer"
                 >
                   {saving ? (
                     <>
@@ -904,8 +904,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {/* ======================================================== */}
           {activeTab === 'PET' && userPet && (
             <div className="space-y-4">
-              <div className="bg-gradient-to-br from-indigo-950/60 via-slate-900 to-blue-950/60 rounded-2xl p-5 border border-indigo-500/30 flex flex-col sm:flex-row items-center gap-5">
-                <div className="w-28 h-28 rounded-2xl bg-indigo-900/40 border border-indigo-400/30 flex items-center justify-center p-1 relative shadow-lg overflow-hidden shrink-0">
+              <div className="bg-sky-50 rounded-2xl p-5 border-2 border-slate-950 shadow-[3px_3px_0px_#0f172a] flex flex-col sm:flex-row items-center gap-5">
+                <div className="w-28 h-28 rounded-2xl bg-sky-200 border-2 border-slate-950 flex items-center justify-center p-1 relative shadow-[2px_2px_0px_#0f172a] overflow-hidden shrink-0">
                   {userPet.petType ? (
                     <div className="transform scale-90">
                       <PixelPetCanvas
@@ -920,35 +920,35 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   ) : (
                     <Heart size={36} className="text-amber-400 animate-pulse" />
                   )}
-                  <span className="absolute bottom-1 bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full shadow-xs z-10">
+                  <span className="absolute bottom-1 bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full border-2 border-slate-950 z-10">
                     Lv.{userPet.level}
                   </span>
                 </div>
 
                 <div className="text-center sm:text-left flex-1">
                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1">
-                    <h4 className="text-lg font-black text-white">{userPet.name}</h4>
-                    <span className="text-xs px-2 py-0.5 bg-indigo-500/30 text-indigo-200 border border-indigo-400/30 rounded-full font-semibold">
+                    <h4 className="text-lg font-black text-slate-900">{userPet.name}</h4>
+                    <span className="text-xs px-2 py-0.5 bg-white text-slate-800 border-2 border-slate-950 rounded-full font-black">
                       Loài: {userPet.petType?.name || 'Mèo Pixel'}
                     </span>
                   </div>
 
-                  <p className="text-xs text-slate-300 mb-3">
+                  <p className="text-xs text-slate-700 mb-3">
                     {userPet.petType?.description || 'Người bạn nhỏ đồng hành cùng bạn mỗi ngày làm việc tràn đầy năng lượng.'}
                   </p>
 
                   <div className="grid grid-cols-3 gap-2 text-center">
-                    <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-700/60">
-                      <div className="text-[10px] text-slate-400">Độ vui vẻ</div>
-                      <div className="text-sm font-bold text-amber-300">{userPet.happiness}%</div>
+                    <div className="bg-white p-2 rounded-xl border-2 border-slate-950">
+                      <div className="text-[10px] text-slate-500">Độ vui vẻ</div>
+                      <div className="text-sm font-black text-amber-600">{userPet.happiness}%</div>
                     </div>
-                    <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-700/60">
-                      <div className="text-[10px] text-slate-400">Độ no</div>
-                      <div className="text-sm font-bold text-emerald-300">{userPet.hunger}%</div>
+                    <div className="bg-white p-2 rounded-xl border-2 border-slate-950">
+                      <div className="text-[10px] text-slate-500">Độ no</div>
+                      <div className="text-sm font-black text-emerald-600">{userPet.hunger}%</div>
                     </div>
-                    <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-700/60">
-                      <div className="text-[10px] text-slate-400">Sức khỏe</div>
-                      <div className="text-sm font-bold text-blue-300">{userPet.health}%</div>
+                    <div className="bg-white p-2 rounded-xl border-2 border-slate-950">
+                      <div className="text-[10px] text-slate-500">Sức khỏe</div>
+                      <div className="text-sm font-black text-sky-600">{userPet.health}%</div>
                     </div>
                   </div>
                 </div>
@@ -963,7 +963,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onClose?.();
                         onNavigateTab('SHOP');
                       }}
-                      className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition cursor-pointer"
+                      className="px-4 py-2 bg-[#2d364c] hover:bg-[#424f6d] text-amber-300 text-xs font-black rounded-xl border-2 border-slate-950 shadow-[0_2px_0_#0f172a] active:translate-y-[1px] active:shadow-none transition cursor-pointer"
                     >
                       Ghé Cửa Hàng Trang Phục
                     </button>
@@ -973,7 +973,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onClose?.();
                         onNavigateTab('PET');
                       }}
-                      className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+                      className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black rounded-xl border-2 border-slate-950 shadow-[0_2px_0_#0f172a] active:translate-y-[1px] active:shadow-none transition cursor-pointer"
                     >
                       Chăm sóc Thú cưng ngay
                     </button>

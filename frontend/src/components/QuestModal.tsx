@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AxiosError } from 'axios';
 import {
   Award,
@@ -16,27 +16,37 @@ import {
   RefreshCw,
   Clock,
   AlertCircle,
-  CheckCircle2,
   TreePine,
   Coins,
-  ShieldCheck,
-  Zap,
-  Flame,
-  Lightbulb
+  Lightbulb,
+  type LucideIcon
 } from 'lucide-react';
 import { api } from '../services/api';
 import { getSocket } from '../services/socket';
 import { Quest, UserPet } from '../types';
 
+interface QuestMilestoneItem {
+  tier: number;
+  title: string;
+  requiredCount: number;
+  percent: number;
+  label: string;
+  rewardExp: number;
+  icon: string;
+  isReached: boolean;
+  isClaimed: boolean;
+}
+
 interface QuestModalProps {
   isOpen?: boolean;
   onClose?: () => void;
+  petExp?: number;
   onPetUpdate?: (pet: UserPet) => void;
   onNavigateToAction?: (actionType: string) => void;
   isEmbeddedTab?: boolean;
 }
 
-const actionStyles: Record<string, { icon: any; color: string; bg: string }> = {
+const actionStyles: Record<string, { icon: LucideIcon; color: string; bg: string }> = {
   FEED: { icon: Utensils, color: 'text-amber-600', bg: 'bg-amber-100/80 border-amber-300' },
   DRINK: { icon: Coffee, color: 'text-sky-600', bg: 'bg-sky-100/80 border-sky-300' },
   STROKE: { icon: Heart, color: 'text-rose-600', bg: 'bg-rose-100/80 border-rose-300' },
@@ -46,90 +56,153 @@ const actionStyles: Record<string, { icon: any; color: string; bg: string }> = {
   MUSIC: { icon: Music, color: 'text-violet-600', bg: 'bg-violet-100/80 border-violet-300' }
 };
 
-// Rich standard quests matching default database catalog
-const DEFAULT_STANDARD_QUESTS: Quest[] = [
-  {
-    id: 'std-quest-1',
-    title: 'Bữa ăn thịnh soạn cho thú cưng',
-    description: 'Cho thú cưng ăn 1 bữa thức ăn chất lượng để duy trì no bụng > 80%',
-    actionType: 'FEED',
-    targetCount: 1,
-    rewardExp: 60,
-    category: 'DAILY',
-    progress: 0,
-    isCompleted: false,
-    isClaimed: false
-  },
-  {
-    id: 'std-quest-2',
-    title: 'Uống đủ nước mỗi ngày',
-    description: 'Nhấp nút mời thú cưng uống nước sau mỗi phiên Pomodoro dài',
-    actionType: 'DRINK',
-    targetCount: 1,
-    rewardExp: 50,
-    category: 'DAILY',
-    progress: 1,
-    isCompleted: true,
-    isClaimed: false
-  },
-  {
-    id: 'std-quest-3',
-    title: 'Âu yếm và vuốt ve bé cưng',
-    description: 'Tương tác trực tiếp với bé cưng 2 lần để giải tỏa căng thẳng công việc',
-    actionType: 'STROKE',
-    targetCount: 2,
-    rewardExp: 50,
-    category: 'DAILY',
-    progress: 1,
-    isCompleted: false,
-    isClaimed: false
-  },
-  {
-    id: 'std-quest-4',
-    title: 'Tập trung Pomodoro 25 phút',
-    description: 'Hoàn tất trọn vẹn 1 chu kỳ Pomodoro không rời khỏi ứng dụng',
-    actionType: 'POMODORO',
-    targetCount: 1,
-    rewardExp: 100,
-    category: 'WEEKLY',
-    progress: 1,
-    isCompleted: true,
-    isClaimed: false
-  },
-  {
-    id: 'std-quest-5',
-    title: 'Thăm Khu Vườn Chung Công Sở',
-    description: 'Tưới cây hoặc thăm thú cưng của các đồng nghiệp tại Khu Vườn Cộng Đồng',
-    actionType: 'GARDEN',
-    targetCount: 1,
-    rewardExp: 40,
-    category: 'WEEKLY',
-    progress: 0,
-    isCompleted: false,
-    isClaimed: false
-  }
-];
+function getSecondsUntilMidnight(): number {
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  return Math.max(0, Math.floor((midnight.getTime() - now.getTime()) / 1000));
+}
+
+function formatHms(totalSeconds: number): string {
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function buildFallbackMilestones(totalQuests: number, completedQuests: number): QuestMilestoneItem[] {
+  const safeTotal = Math.max(1, totalQuests);
+  const specs = [
+    { tier: 1, ratio: 0.25, rewardExp: 20, icon: '🎁', title: 'Khởi động' },
+    { tier: 2, ratio: 0.5, rewardExp: 50, icon: '🎁', title: 'Tăng tốc' },
+    { tier: 3, ratio: 0.75, rewardExp: 100, icon: '💎', title: 'Bứt phá' },
+    { tier: 4, ratio: 1.0, rewardExp: 200, icon: '🏆', title: 'Hoàn hảo' }
+  ];
+  let prev = 0;
+  return specs.map((spec, idx) => {
+    const raw = idx === specs.length - 1 ? safeTotal : Math.max(1, Math.round(safeTotal * spec.ratio));
+    const requiredCount = Math.min(safeTotal, Math.max(prev === safeTotal ? safeTotal : prev + 1, raw));
+    prev = requiredCount;
+    return {
+      tier: spec.tier,
+      title: spec.title,
+      requiredCount,
+      percent: Math.min(100, Math.round((requiredCount / safeTotal) * 100)),
+      label: `${requiredCount} Mốc`,
+      rewardExp: spec.rewardExp,
+      icon: spec.icon,
+      isReached: totalQuests > 0 && completedQuests >= requiredCount,
+      isClaimed: false
+    };
+  });
+}
 
 export const QuestModal: React.FC<QuestModalProps> = ({
   isOpen = true,
   onClose,
+  petExp,
   onPetUpdate,
   onNavigateToAction,
   isEmbeddedTab = false
 }) => {
   const [quests, setQuests] = useState<Quest[]>([]);
+  const [milestones, setMilestones] = useState<QuestMilestoneItem[]>([]);
+  const [claimedExpTotal, setClaimedExpTotal] = useState<number>(0);
+  const [serverPetExp, setServerPetExp] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeFilter, setActiveFilter] = useState<'ALL' | 'DAILY' | 'WEEKLY' | 'COMPLETED'>('ALL');
+  const [refreshing, setRefreshing] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<'ALL' | 'DAILY' | 'WEEKLY' | 'SPECIAL' | 'COMPLETED'>('ALL');
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [claimingTier, setClaimingTier] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [resetCountdownSec, setResetCountdownSec] = useState<number>(() => getSecondsUntilMidnight());
+
+  const toastTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const loadQuests = useCallback(async (silent = false) => {
+    if (silent) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const [questsRes, milestonesRes] = await Promise.all([
+        api.getQuests(),
+        api.getQuestMilestones().catch(() => null)
+      ]);
+      if (!mountedRef.current) return;
+
+      const realQuests: Quest[] = Array.isArray(questsRes.data) ? questsRes.data : [];
+      setQuests(realQuests);
+
+      if (milestonesRes?.data) {
+        setMilestones(Array.isArray(milestonesRes.data.milestones) ? milestonesRes.data.milestones : []);
+        setClaimedExpTotal(Number(milestonesRes.data.claimedExpTotal || 0));
+        if (typeof milestonesRes.data.petExp === 'number') {
+          setServerPetExp(milestonesRes.data.petExp);
+        }
+      } else {
+        const done = realQuests.filter(q => q.isCompleted || (q.progress ?? 0) >= q.targetCount).length;
+        setMilestones(buildFallbackMilestones(realQuests.length, done));
+        setClaimedExpTotal(
+          realQuests.filter(q => q.isClaimed).reduce((sum, q) => sum + (q.rewardExp || 0), 0)
+        );
+      }
+    } catch (err: any) {
+      if (mountedRef.current) {
+        const msg = err instanceof AxiosError ? err.response?.data?.error : null;
+        setError(msg || 'Không thể tải danh sách nhiệm vụ từ máy chủ.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen || isEmbeddedTab) {
-      void loadQuests();
+      void loadQuests(false);
     }
-  }, [isOpen, isEmbeddedTab]);
+  }, [isOpen, isEmbeddedTab, loadQuests]);
 
+  // Real-time countdown to 00:00 daily quest reset
+  useEffect(() => {
+    if (!isOpen && !isEmbeddedTab) return;
+    let lastDay = new Date().getDate();
+    const timer = window.setInterval(() => {
+      const now = new Date();
+      setResetCountdownSec(getSecondsUntilMidnight());
+      if (now.getDate() !== lastDay) {
+        lastDay = now.getDate();
+        void loadQuests(true);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, isEmbeddedTab, loadQuests]);
+
+  // Real-time Socket.IO sync (silent refresh so UI never flashes spinner)
   useEffect(() => {
     const socket = getSocket();
     const handleQuestUpdate = (payload?: { questId?: string; progress?: number; isCompleted?: boolean }) => {
@@ -146,7 +219,7 @@ export const QuestModal: React.FC<QuestModalProps> = ({
           )
         );
       }
-      void loadQuests();
+      void loadQuests(true);
     };
 
     socket.on('quest_updated', handleQuestUpdate);
@@ -155,47 +228,20 @@ export const QuestModal: React.FC<QuestModalProps> = ({
       socket.off('quest_updated', handleQuestUpdate);
       socket.off('quest_completed', handleQuestUpdate);
     };
-  }, []);
-
-  const loadQuests = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getQuests();
-      const realQuests: Quest[] = res.data || [];
-      if (realQuests.length >= 4) {
-        setQuests(realQuests);
-      } else {
-        // Merge real quests with rich defaults
-        const merged = [...realQuests];
-        for (const def of DEFAULT_STANDARD_QUESTS) {
-          if (!merged.some(q => q.id === def.id || q.title === def.title)) {
-            merged.push(def);
-          }
-        }
-        setQuests(merged);
-      }
-    } catch (err: any) {
-      console.warn('Could not load quests from backend, using standard catalog:', err);
-      setQuests(DEFAULT_STANDARD_QUESTS);
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [loadQuests]);
 
   const handleClaim = async (quest: Quest) => {
+    if (claimingId) return;
     setClaimingId(quest.id);
     setError(null);
     try {
-      if (!quest.id.startsWith('std-quest-')) {
-        const res = await api.claimQuest(quest.id);
-        const data = res.data;
-        if (data.pet && onPetUpdate) {
-          onPetUpdate(data.pet);
-        }
+      const res = await api.claimQuest(quest.id);
+      const data = res.data;
+      if (data.pet) {
+        if (onPetUpdate) onPetUpdate(data.pet);
+        if (typeof data.pet.exp === 'number') setServerPetExp(data.pet.exp);
       }
 
-      // Update state locally
       setQuests(prev =>
         prev.map(q =>
           q.id === quest.id
@@ -203,14 +249,38 @@ export const QuestModal: React.FC<QuestModalProps> = ({
             : q
         )
       );
-
-      setToastMessage(`Nhận thành công +${quest.rewardExp} EXP & thưởng nhiệm vụ! ✨`);
-      setTimeout(() => setToastMessage(null), 4000);
+      showToast(data.message || `Nhận thành công +${quest.rewardExp} EXP vào bể thú cưng! ✨`);
+      void loadQuests(true);
     } catch (err: any) {
       const msg = err instanceof AxiosError ? err.response?.data?.error : 'Không thể nhận thưởng.';
       setError(msg || 'Lỗi nhận thưởng.');
     } finally {
-      setClaimingId(null);
+      if (mountedRef.current) setClaimingId(null);
+    }
+  };
+
+  const handleClaimMilestone = async (milestone: QuestMilestoneItem) => {
+    if (claimingTier !== null || !milestone.isReached || milestone.isClaimed) return;
+    setClaimingTier(milestone.tier);
+    setError(null);
+    try {
+      const res = await api.claimQuestMilestone(milestone.tier);
+      const data = res.data;
+      if (data.pet) {
+        if (onPetUpdate) onPetUpdate(data.pet);
+        if (typeof data.pet.exp === 'number') setServerPetExp(data.pet.exp);
+      }
+      setMilestones(prev =>
+        prev.map(m => (m.tier === milestone.tier ? { ...m, isClaimed: true } : m))
+      );
+      setClaimedExpTotal(prev => prev + milestone.rewardExp);
+      showToast(data.message || `🎉 Nhận thưởng Mốc ${milestone.tier} (+${milestone.rewardExp} EXP)!`);
+      void loadQuests(true);
+    } catch (err: any) {
+      const msg = err instanceof AxiosError ? err.response?.data?.error : 'Không thể nhận thưởng mốc.';
+      setError(msg || 'Lỗi nhận thưởng mốc.');
+    } finally {
+      if (mountedRef.current) setClaimingTier(null);
     }
   };
 
@@ -218,34 +288,32 @@ export const QuestModal: React.FC<QuestModalProps> = ({
 
   const dailyQuests = quests.filter(q => q.category === 'DAILY');
   const weeklyQuests = quests.filter(q => q.category === 'WEEKLY');
-  const completedQuests = quests.filter(q => q.isCompleted);
-  const totalQuestCount = Math.max(1, quests.length);
+  const specialQuests = quests.filter(q => q.category === 'SPECIAL');
+  const completedQuests = quests.filter(q => q.isCompleted || (q.progress ?? 0) >= Math.max(1, q.targetCount));
+  const readyToClaimCount = completedQuests.filter(q => !q.isClaimed).length;
+
+  const totalQuestCount = quests.length;
   const completedCount = completedQuests.length;
-  // Also compute granular sub-task progress across all quests so even partial progress moves the bar immediately!
   const totalTargetUnits = quests.reduce((sum, q) => sum + Math.max(1, q.targetCount || 1), 0);
   const currentEarnedUnits = quests.reduce(
-    (sum, q) => sum + Math.min(Math.max(1, q.targetCount || 1), q.isCompleted ? (q.targetCount || 1) : (q.progress || 0)),
+    (sum, q) =>
+      sum + Math.min(Math.max(1, q.targetCount || 1), q.isCompleted ? (q.targetCount || 1) : (q.progress || 0)),
     0
   );
-  const overallProgressPercent = Math.min(
-    100,
-    Math.round(
-      totalTargetUnits > 0
-        ? (currentEarnedUnits / totalTargetUnits) * 100
-        : (completedCount / totalQuestCount) * 100
-    )
-  );
-  const milestoneThresholds = [
-    { count: Math.max(1, Math.round(totalQuestCount * 0.25)), label: `${Math.max(1, Math.round(totalQuestCount * 0.25))} Mốc`, reward: '+20 EXP', icon: '🎁' },
-    { count: Math.max(2, Math.round(totalQuestCount * 0.5)), label: `${Math.max(2, Math.round(totalQuestCount * 0.5))} Mốc`, reward: '+50 EXP', icon: '🎁' },
-    { count: Math.max(3, Math.round(totalQuestCount * 0.75)), label: `${Math.max(3, Math.round(totalQuestCount * 0.75))} Mốc`, reward: 'Item Hiếm', icon: '💎' },
-    { count: totalQuestCount, label: `${totalQuestCount} Mốc`, reward: 'Huy Hiệu Vàng', icon: '🏆' }
-  ];
+
+  // Thanh tiến độ đồng bộ CHÍNH XÁC 1:1 với số nhiệm vụ hoàn thành & 4 mốc thưởng
+  const completionPercent =
+    totalQuestCount > 0 ? Math.min(100, Math.round((completedCount / totalQuestCount) * 100)) : 0;
+
+  const activeMilestones: QuestMilestoneItem[] =
+    milestones.length > 0 ? milestones : buildFallbackMilestones(totalQuestCount, completedCount);
+  const displayPetExp = petExp ?? serverPetExp;
 
   const filteredQuests = quests.filter(q => {
     if (activeFilter === 'DAILY') return q.category === 'DAILY';
     if (activeFilter === 'WEEKLY') return q.category === 'WEEKLY';
-    if (activeFilter === 'COMPLETED') return q.isCompleted;
+    if (activeFilter === 'SPECIAL') return q.category === 'SPECIAL';
+    if (activeFilter === 'COMPLETED') return q.isCompleted || (q.progress ?? 0) >= Math.max(1, q.targetCount);
     return true;
   });
 
@@ -253,73 +321,146 @@ export const QuestModal: React.FC<QuestModalProps> = ({
     <div className="space-y-4">
       {/* Toast Alert */}
       {toastMessage && (
-        <div className="flex items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-bold text-emerald-800 shadow-xs animate-in fade-in">
-          <Sparkles className="shrink-0 text-emerald-600 animate-spin" size={18} />
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-2xl border-2 border-emerald-600 bg-emerald-50 p-3 text-xs font-bold text-emerald-900 shadow-xs"
+        >
+          <Sparkles className="shrink-0 text-emerald-600" size={18} />
           <span>{toastMessage}</span>
-          <button onClick={() => setToastMessage(null)} className="ml-auto text-emerald-600 hover:text-emerald-800">
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="ml-auto text-emerald-700 hover:text-emerald-950 cursor-pointer"
+          >
             <X size={14} />
           </button>
         </div>
       )}
 
       {error && (
-        <div className="flex items-center gap-2 rounded-2xl border border-rose-300 bg-rose-50 p-3 text-xs font-bold text-rose-800 shadow-xs animate-in fade-in">
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-2xl border-2 border-rose-500 bg-rose-50 p-3 text-xs font-bold text-rose-800 shadow-xs"
+        >
           <AlertCircle className="shrink-0 text-rose-600" size={18} />
           <span>{error}</span>
-          <button onClick={() => setError(null)} className="ml-auto text-rose-600 hover:text-rose-800">
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="ml-auto text-rose-600 hover:text-rose-900 cursor-pointer"
+          >
             <X size={14} />
           </button>
         </div>
       )}
 
-      {/* Daily Quest Milestone Progress Banner (Dynamic Live Progress) */}
+      {/* Daily Quest Milestone Progress Banner (Aligned 1:1 with Bar + Claimable Milestones) */}
       <div className="rounded-2xl border-2 border-slate-900 bg-[#fffcf7] shadow-[3px_3px_0px_#0f172a] p-4 sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2">
-            <Clock size={16} className="text-amber-500" />
-            <span className="font-extrabold text-xs text-[#2d364c] uppercase tracking-wider">
-              TIẾN ĐỘ NHIỆM VỤ: {completedCount} / {totalQuestCount} HOÀN THÀNH ({overallProgressPercent}% • {currentEarnedUnits}/{totalTargetUnits} LƯỢT)
+          <div className="flex flex-wrap items-center gap-2">
+            <Clock size={16} className="text-amber-500 shrink-0" />
+            <span className="font-black text-xs text-slate-900 uppercase tracking-wider">
+              Tiến độ nhiệm vụ: {completedCount} / {totalQuestCount} hoàn thành ({completionPercent}%)
             </span>
+            <span className="rounded-full bg-[#f6eee3] border border-slate-900/20 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+              {currentEarnedUnits}/{totalTargetUnits} lượt thao tác
+            </span>
+            {readyToClaimCount > 0 && (
+              <span className="rounded-full bg-emerald-200 border border-slate-900 px-2 py-0.5 text-[10px] font-black text-emerald-950">
+                {readyToClaimCount} chờ nhận
+              </span>
+            )}
           </div>
-          <div className="text-xs text-slate-500 font-semibold">
-            Đồng bộ thời gian thực • Làm mới lúc 00:00 mỗi ngày
+          <div className="text-[11px] text-slate-500 font-semibold">
+            Đồng bộ thời gian thực • Làm mới sau <span className="font-mono font-black text-slate-800">{formatHms(resetCountdownSec)}</span>
           </div>
         </div>
 
-        {/* 4 Milestones Progress Track */}
-        <div className="relative pt-2 pb-1">
-          {/* Progress Bar background */}
-          <div className="h-3 w-full bg-slate-200 rounded-full overflow-hidden border border-slate-900/20">
+        {/* Exact-Aligned Milestone Progress Track */}
+        <div className="relative pt-3 pb-2">
+          <div className="relative h-3.5 w-full bg-slate-200 rounded-full overflow-hidden border-2 border-slate-900">
             <div
-              className="h-full bg-gradient-to-r from-amber-400 via-amber-500 to-emerald-500 rounded-full transition-all duration-500"
-              style={{ width: `${Math.max(4, overallProgressPercent)}%` }}
+              className="h-full bg-gradient-to-r from-amber-400 via-amber-500 to-emerald-500 transition-all duration-500"
+              style={{ width: `${completionPercent}%` }}
             />
           </div>
 
-          {/* 4 Milestone checkpoints */}
-          <div className="grid grid-cols-4 gap-2 mt-3 pt-1 text-center">
-            {milestoneThresholds.map((m, idx) => {
-              const reached = completedCount >= m.count;
-              const isNext = !reached && (idx === 0 || completedCount >= milestoneThresholds[idx - 1].count);
+          {/* Exact Position Dots Directly On The Progress Bar */}
+          {totalQuestCount > 0 &&
+            activeMilestones.map(m => {
+              const clampedLeft = Math.min(98, Math.max(4, m.percent));
               return (
-                <div key={idx} className="flex flex-col items-center">
-                  <span
-                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black border border-slate-900/30 shadow-xs transition-all ${
-                      reached
-                        ? 'bg-emerald-500 text-white scale-105'
-                        : isNext
-                        ? 'bg-amber-400 text-slate-950 animate-pulse'
-                        : 'bg-slate-200 text-slate-500'
-                    }`}
-                  >
-                    {reached ? '✓' : m.icon}
-                  </span>
-                  <span className={`text-[11px] mt-1 ${reached || isNext ? 'font-extrabold text-slate-900' : 'font-semibold text-slate-600'}`}>
-                    {m.label}
-                  </span>
-                  <span className={`text-[10px] font-bold ${reached ? 'text-emerald-600' : isNext ? 'text-amber-700' : 'text-slate-400'}`}>
-                    {m.reward}
-                  </span>
+                <span
+                  key={`dot-${m.tier}`}
+                  style={{ left: `${clampedLeft}%` }}
+                  title={`Mốc ${m.tier}: ${m.requiredCount}/${totalQuestCount} nhiệm vụ (+${m.rewardExp} EXP)`}
+                  className={`pointer-events-none absolute top-[11px] -translate-x-1/2 h-4 w-4 rounded-full border-2 border-slate-900 transition-all ${
+                    m.isClaimed
+                      ? 'bg-emerald-500'
+                      : m.isReached
+                      ? 'bg-amber-400 scale-110'
+                      : 'bg-white'
+                  }`}
+                />
+              );
+            })}
+
+          {/* 4 Interactive Claimable Milestone Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
+            {activeMilestones.map(m => {
+              const canClaim = m.isReached && !m.isClaimed;
+              const remaining = Math.max(0, m.requiredCount - completedCount);
+              return (
+                <div
+                  key={m.tier}
+                  className={`rounded-xl border-2 p-2.5 text-center transition flex flex-col items-center justify-between gap-1.5 ${
+                    m.isClaimed
+                      ? 'border-emerald-600 bg-emerald-50/80'
+                      : canClaim
+                      ? 'border-slate-900 bg-amber-100/90 shadow-[2px_2px_0px_#0f172a]'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black border-2 border-slate-900 ${
+                        m.isClaimed
+                          ? 'bg-emerald-500 text-white'
+                          : canClaim
+                          ? 'bg-amber-400 text-slate-950 animate-bounce'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {m.isClaimed ? '✓' : m.icon}
+                    </span>
+                    <div className="text-left">
+                      <div className="text-[11px] font-black text-slate-900 leading-tight">
+                        {m.requiredCount} NV
+                      </div>
+                      <div className="text-[10px] font-bold text-amber-700 leading-tight">
+                        +{m.rewardExp} EXP
+                      </div>
+                    </div>
+                  </div>
+
+                  {m.isClaimed ? (
+                    <span className="w-full rounded-lg bg-emerald-100 border border-emerald-300 py-1 text-[10px] font-black text-emerald-800">
+                      Đã nhận ✓
+                    </span>
+                  ) : canClaim ? (
+                    <button
+                      type="button"
+                      disabled={claimingTier === m.tier}
+                      onClick={() => void handleClaimMilestone(m)}
+                      className="w-full rounded-lg border-2 border-slate-900 bg-amber-400 hover:bg-amber-300 py-1 text-[10px] font-black text-slate-950 shadow-[0_2px_0_#0f172a] active:translate-y-[1px] active:shadow-none transition cursor-pointer disabled:opacity-60"
+                    >
+                      {claimingTier === m.tier ? 'Đang nhận...' : `Nhận +${m.rewardExp} EXP`}
+                    </button>
+                  ) : (
+                    <span className="w-full rounded-lg bg-slate-100 py-1 text-[10px] font-bold text-slate-500">
+                      Còn {remaining} NV ({m.percent}%)
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -327,20 +468,21 @@ export const QuestModal: React.FC<QuestModalProps> = ({
         </div>
       </div>
 
-      {/* Filter Tabs & Refresh Time */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+      {/* Filter Tabs & Live Countdown Refresh Button */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-900/10 pb-3">
         <div className="flex flex-wrap gap-2">
           {[
             { id: 'ALL', label: `Tất cả (${quests.length})` },
             { id: 'DAILY', label: `Hàng ngày (${dailyQuests.length})` },
             { id: 'WEEKLY', label: `Hàng tuần (${weeklyQuests.length})` },
+            ...(specialQuests.length > 0 ? [{ id: 'SPECIAL', label: `Đặc biệt (${specialQuests.length})` }] : []),
             { id: 'COMPLETED', label: `Đã xong (${completedQuests.length})` }
           ].map(tab => (
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveFilter(tab.id as any)}
-              className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+              onClick={() => setActiveFilter(tab.id as typeof activeFilter)}
+              className={`rounded-xl px-3.5 py-1.5 text-xs transition cursor-pointer ${
                 activeFilter === tab.id
                   ? 'bg-amber-400 text-slate-950 font-black border-2 border-slate-900 shadow-[0_2px_0_#0f172a]'
                   : 'bg-white text-slate-800 font-bold border-2 border-slate-900 hover:bg-amber-50 shadow-[0_2px_0_#0f172a]'
@@ -353,13 +495,13 @@ export const QuestModal: React.FC<QuestModalProps> = ({
 
         <button
           type="button"
-          onClick={loadQuests}
-          disabled={loading}
-          className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 transition"
-          title="Tải lại danh sách"
+          onClick={() => void loadQuests(true)}
+          disabled={loading || refreshing}
+          className="flex items-center gap-1.5 rounded-xl border-2 border-slate-900 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-amber-50 disabled:opacity-50 transition cursor-pointer shadow-[0_2px_0_#0f172a] active:translate-y-[1px] active:shadow-none"
+          title="Tải lại tiến độ nhiệm vụ ngay"
         >
-          <RefreshCw size={13} className={loading ? 'animate-spin text-amber-500' : 'text-slate-400'} />
-          <span className="text-[11px]">Làm mới (04:12:30)</span>
+          <RefreshCw size={13} className={loading || refreshing ? 'animate-spin text-amber-600' : 'text-slate-600'} />
+          <span className="font-mono text-[11px]">Làm mới ({formatHms(resetCountdownSec)})</span>
         </button>
       </div>
 
@@ -370,7 +512,7 @@ export const QuestModal: React.FC<QuestModalProps> = ({
           <p className="mt-3 text-xs font-bold">Đang tải nhiệm vụ...</p>
         </div>
       ) : filteredQuests.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-slate-400">
+        <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-[#fffcf7] p-8 text-center text-slate-400">
           <Award size={36} className="mx-auto mb-2 opacity-40 text-amber-500" />
           <p className="text-xs font-semibold">Không có nhiệm vụ nào trong mục này.</p>
         </div>
@@ -379,50 +521,53 @@ export const QuestModal: React.FC<QuestModalProps> = ({
           {filteredQuests.map(quest => {
             const style = actionStyles[quest.actionType] || actionStyles.FEED;
             const ActionIcon = style.icon;
-            const progress = quest.progress ?? 0;
-            const target = quest.targetCount;
+            const target = Math.max(1, quest.targetCount || 1);
+            const progress = Math.min(target, quest.isCompleted ? target : quest.progress ?? 0);
             const progressPercent = Math.min(100, Math.round((progress / target) * 100));
             const isCompleted = quest.isCompleted || progress >= target;
             const isClaimed = quest.isClaimed;
 
+            const categoryMeta =
+              quest.category === 'DAILY'
+                ? { label: 'HÀNG NGÀY', cls: 'bg-blue-50 text-blue-800 border border-blue-200' }
+                : quest.category === 'SPECIAL'
+                ? { label: 'ĐẶC BIỆT', cls: 'bg-amber-100 text-amber-900 border border-amber-300' }
+                : { label: 'HÀNG TUẦN', cls: 'bg-purple-50 text-purple-800 border border-purple-200' };
+
             return (
               <div
                 key={quest.id}
-                className={`relative overflow-hidden rounded-2xl border p-4 transition-all shadow-xs ${
+                className={`relative overflow-hidden rounded-2xl border-2 p-4 transition-all ${
                   isClaimed
-                    ? 'bg-slate-50/70 border-slate-200/80 opacity-70'
+                    ? 'bg-slate-50/80 border-slate-200 opacity-75'
                     : isCompleted
-                    ? 'bg-amber-50/40 border-amber-300 ring-1 ring-amber-400/30'
-                    : 'bg-white border-slate-200 hover:border-slate-300'
+                    ? 'bg-amber-50/70 border-slate-900 shadow-[3px_3px_0px_#0f172a]'
+                    : 'bg-[#fffcf7] border-slate-900/20 hover:border-slate-900/50 shadow-xs'
                 }`}
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   {/* Left Column: Icon + Details */}
                   <div className="flex items-start gap-3.5 min-w-0">
-                    <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 shadow-xs ${style.bg} ${style.color}`}>
+                    <div
+                      className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 shadow-xs ${style.bg} ${style.color}`}
+                    >
                       <ActionIcon size={22} />
                     </div>
 
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide ${
-                            quest.category === 'DAILY'
-                              ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                              : 'bg-purple-50 text-purple-800 border border-purple-200'
-                          }`}
-                        >
-                          {quest.category === 'DAILY' ? 'HÀNG NGÀY' : 'HÀNG TUẦN'}
+                        <span className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide ${categoryMeta.cls}`}>
+                          {categoryMeta.label}
                         </span>
 
                         {isCompleted && !isClaimed && (
-                          <span className="rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-300 flex items-center gap-1">
+                          <span className="rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                             SẴN SÀNG NHẬN
                           </span>
                         )}
 
-                        <h4 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                        <h4 className="text-xs sm:text-sm font-black text-slate-900 truncate">
                           {quest.title}
                         </h4>
                       </div>
@@ -452,7 +597,6 @@ export const QuestModal: React.FC<QuestModalProps> = ({
 
                   {/* Right Column: Progress Bar & Action Button */}
                   <div className="flex flex-col sm:items-end gap-2 shrink-0 sm:min-w-[170px]">
-                    {/* Progress Bar */}
                     <div className="w-full sm:w-36">
                       <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-1">
                         <span>Tiến độ</span>
@@ -460,29 +604,28 @@ export const QuestModal: React.FC<QuestModalProps> = ({
                           {progress} / {target} ({progressPercent}%)
                         </span>
                       </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 border border-slate-200">
+                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 border border-slate-900/30">
                         <div
                           className={`h-full transition-all duration-300 ${
-                            isCompleted ? 'bg-emerald-500' : 'bg-blue-600'
+                            isCompleted ? 'bg-emerald-500' : 'bg-[#2d364c]'
                           }`}
                           style={{ width: `${progressPercent}%` }}
                         />
                       </div>
                     </div>
 
-                    {/* Action Button */}
                     <div className="w-full sm:w-auto">
                       {isClaimed ? (
-                        <div className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-400">
-                          <CheckCircle size={14} className="text-emerald-500" />
+                        <div className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
+                          <CheckCircle size={14} className="text-emerald-600" />
                           <span>Đã nhận thưởng</span>
                         </div>
                       ) : isCompleted ? (
                         <button
                           type="button"
                           disabled={claimingId === quest.id}
-                          onClick={() => handleClaim(quest)}
-                          className="w-full px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-slate-900 shadow-[0_2px_0_#0f172a] active:translate-y-[2px] active:shadow-none font-extrabold text-xs shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 animate-pulse"
+                          onClick={() => void handleClaim(quest)}
+                          className="w-full px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-slate-900 shadow-[0_2px_0_#0f172a] active:translate-y-[2px] active:shadow-none font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                         >
                           <Sparkles size={14} />
                           <span>{claimingId === quest.id ? 'Đang nhận...' : 'Nhận Thưởng ✨'}</span>
@@ -496,7 +639,7 @@ export const QuestModal: React.FC<QuestModalProps> = ({
                               if (onClose) onClose();
                             }
                           }}
-                          className="w-full px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center gap-1 transition active:scale-95 border border-slate-200"
+                          className="w-full px-3.5 py-1.5 rounded-xl bg-white hover:bg-amber-50 text-slate-800 font-bold text-xs flex items-center justify-center gap-1 transition border-2 border-slate-900/30 hover:border-slate-900 cursor-pointer"
                         >
                           <span>Làm ngay</span>
                           <ChevronRight size={14} />
@@ -511,12 +654,14 @@ export const QuestModal: React.FC<QuestModalProps> = ({
         </div>
       )}
 
-      {/* Footer Productivity Tip Banner (Image 3) */}
-      <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-50 via-slate-50 to-amber-50 border border-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+      {/* Footer Productivity Tip Banner */}
+      <div className="p-4 rounded-2xl bg-[#fffcf7] border-2 border-slate-900 shadow-[3px_3px_0px_#0f172a] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-2.5">
           <Lightbulb size={18} className="text-amber-500 shrink-0 mt-0.5" />
           <p className="text-xs text-slate-600 leading-relaxed">
-            <strong className="text-slate-900">Mẹo nuôi thú cưng năng suất:</strong> Hoàn thành đủ 12 nhiệm vụ mỗi ngày sẽ kích hoạt hiệu ứng <em>Tăng Tốc Học Tập</em> (Pet nhận gấp đôi EXP khi Pomodoro ngày mai!)
+            <strong className="text-slate-900">Mẹo nhận tối đa EXP:</strong> Hoàn thành đủ{' '}
+            <strong className="text-slate-900">{totalQuestCount} nhiệm vụ</strong> để mở khóa cả 4 mốc thưởng cộng thêm tới{' '}
+            <strong className="text-amber-700">+370 EXP</strong> vào bể chứa thú cưng!
           </p>
         </div>
         <button
@@ -527,7 +672,7 @@ export const QuestModal: React.FC<QuestModalProps> = ({
               if (onClose) onClose();
             }
           }}
-          className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-slate-900 shadow-[0_2px_0_#0f172a] active:translate-y-[2px] active:shadow-none font-extrabold text-xs whitespace-nowrap shadow-xs transition active:scale-95 shrink-0"
+          className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-slate-900 shadow-[0_2px_0_#0f172a] active:translate-y-[2px] active:shadow-none font-extrabold text-xs whitespace-nowrap transition shrink-0 cursor-pointer"
         >
           Bắt đầu phiên học ngay &rarr;
         </button>
@@ -538,18 +683,18 @@ export const QuestModal: React.FC<QuestModalProps> = ({
   // If embedded in App tab directly
   if (isEmbeddedTab) {
     return (
-      <div className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs text-slate-800">
-        <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+      <div className="rounded-3xl border-2 border-slate-900 bg-[#fffcf7] p-5 sm:p-6 shadow-[4px_4px_0px_#0f172a] text-slate-800">
+        <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-slate-900/10 pb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-blue-50 border border-blue-100 text-[#2d364c] rounded-2xl">
+            <div className="p-2.5 bg-amber-400 border-2 border-slate-900 text-slate-950 rounded-2xl shadow-[2px_2px_0px_#0f172a]">
               <Award size={24} />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-extrabold text-[#2d364c] tracking-tight">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
                   HỆ THỐNG NHIỆM VỤ & PHẦN THƯỞNG
                 </h2>
-                <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-[#2d364c] font-bold text-[10px] border border-blue-200">
+                <span className="px-2.5 py-0.5 rounded-full bg-[#2d364c] text-amber-300 font-black text-[10px] border border-slate-900">
                   HẰNG NGÀY & HẰNG TUẦN
                 </span>
               </div>
@@ -559,9 +704,16 @@ export const QuestModal: React.FC<QuestModalProps> = ({
             </div>
           </div>
 
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 font-extrabold text-xs shadow-xs self-start sm:self-auto">
-            <Sparkles size={14} className="text-amber-500" />
-            <span>1,480 EXP Tích Lũy</span>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 border-2 border-slate-900 text-slate-900 font-black text-xs shadow-[2px_2px_0px_#0f172a]">
+              <Sparkles size={14} className="text-amber-600" />
+              <span>+{claimedExpTotal.toLocaleString('vi-VN')} EXP đã nhận</span>
+            </div>
+            {displayPetExp !== null && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2d364c] border-2 border-slate-900 text-amber-300 font-black text-xs shadow-[2px_2px_0px_#0f172a]">
+                <span>Bể: {displayPetExp.toLocaleString('vi-VN')} EXP</span>
+              </div>
+            )}
           </div>
         </div>
         {content}
@@ -571,19 +723,19 @@ export const QuestModal: React.FC<QuestModalProps> = ({
 
   // If opened as a popup Modal
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-in fade-in">
-      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl text-slate-800">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl border-2 border-slate-900 bg-[#fffcf7] p-6 shadow-[5px_5px_0px_#0f172a] text-slate-800">
+        <div className="flex items-center justify-between border-b-2 border-slate-900/10 pb-4 mb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-blue-50 border border-blue-100 text-[#2d364c] rounded-2xl">
+            <div className="p-2.5 bg-amber-400 border-2 border-slate-900 text-slate-950 rounded-2xl shadow-[2px_2px_0px_#0f172a]">
               <Award size={22} />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-extrabold text-[#2d364c] tracking-tight">
+                <h2 className="text-base font-black text-slate-900 tracking-tight">
                   HỆ THỐNG NHIỆM VỤ & PHẦN THƯỞNG
                 </h2>
-                <span className="px-2 py-0.5 rounded-full bg-blue-50 text-[#2d364c] font-bold text-[10px] border border-blue-200">
+                <span className="px-2 py-0.5 rounded-full bg-[#2d364c] text-amber-300 font-black text-[10px] border border-slate-900">
                   OFFICEPET
                 </span>
               </div>
@@ -595,7 +747,7 @@ export const QuestModal: React.FC<QuestModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+            className="rounded-xl p-2 text-slate-500 hover:text-slate-900 hover:bg-amber-100 transition cursor-pointer"
           >
             <X size={20} />
           </button>

@@ -1,11 +1,10 @@
 import { exec } from 'child_process';
 import path from 'path';
 import fs from 'fs';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { GoogleGenAI } from '@google/genai';
 import { PetSyncService } from './petSyncService';
 
-const prisma = new PrismaClient();
 
 export interface GenerateSpriteOptions {
   prompt: string;

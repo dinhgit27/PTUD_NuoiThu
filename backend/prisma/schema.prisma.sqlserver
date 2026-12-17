@@ -562,3 +562,23 @@ model DirectMessage {
   @@index([senderId, receiverId])
   @@map("direct_messages")
 }
+
+// ===================================================================
+// 25. GardenTreeOrnament - Qua cau treo tren Cay Thong Chung cua phong
+// ===================================================================
+model GardenTreeOrnament {
+  id        String   @id @default(uuid())
+  deptId    String   @map("dept_id")
+  userId    String   @map("user_id")
+  userName  String   @map("user_name")
+  style     String
+  slot      Int
+  wish      String
+  hearts    Int      @default(0)
+  blessedBy String?  @map("blessed_by")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([deptId, slot])
+  @@index([userId])
+  @@map("garden_tree_ornaments")
+}

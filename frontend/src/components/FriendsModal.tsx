@@ -75,7 +75,7 @@ const DEMO_FRIENDS: FriendUser[] = [
       name: 'Bento Boy',
       level: 3,
       currentState: 'TYPING',
-      petType: { name: 'Bento Boy', previewUrl: '/sprites/bento/idle_1.png' }
+      petType: { name: 'Bento Boy', previewUrl: '/sprites/corgi_default_preview.png' }
     },
     isOnline: true,
     statusText: 'Đang gõ phím Pomodoro (18:42)',
@@ -93,7 +93,7 @@ const DEMO_FRIENDS: FriendUser[] = [
       name: 'Thỏ Bông',
       level: 2,
       currentState: 'IDLE',
-      petType: { name: 'Thỏ Bông', previewUrl: '/sprites/bunny/idle_1.png' }
+      petType: { name: 'Thỏ Bông', previewUrl: '/sprites/rabbit_default_preview.png' }
     },
     isOnline: false,
     statusText: 'Vừa hoàn thành 25p Lập trình Frontend (15p trước)',
@@ -111,7 +111,7 @@ const DEMO_FRIENDS: FriendUser[] = [
       name: 'Hamster Ong Vàng',
       level: 2,
       currentState: 'HAPPY',
-      petType: { name: 'Hamster Ong Vàng', previewUrl: '/sprites/hamster/idle_1.png' }
+      petType: { name: 'Hamster Ong Vàng', previewUrl: '/sprites/chuot_preview.png' }
     },
     isOnline: true,
     statusText: 'Đang nghe nhạc Lofi Study',
@@ -129,7 +129,7 @@ const DEMO_FRIENDS: FriendUser[] = [
       name: 'Mochi Neko',
       level: 1,
       currentState: 'DANCING',
-      petType: { name: 'Mochi Neko', previewUrl: '/sprites/cat/idle_1.png' }
+      petType: { name: 'Mochi Neko', previewUrl: '/sprites/cat_default_preview.png' }
     },
     isOnline: true,
     statusText: 'Đang ghé thăm Vườn Chung Công Sở',
@@ -590,7 +590,9 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({ isOpen, onClose, cur
                             alt="pet"
                             className="w-8 h-8 object-contain pixelated"
                             onError={e => {
-                              (e.currentTarget as HTMLImageElement).src = '/sprites/bento/idle_1.png';
+                              const img = e.currentTarget as HTMLImageElement;
+                              img.onerror = null;
+                              img.src = '/sprites/cat_default_preview.png';
                             }}
                           />
                         ) : (

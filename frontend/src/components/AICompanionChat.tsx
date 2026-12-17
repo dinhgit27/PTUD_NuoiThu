@@ -39,7 +39,20 @@ interface AICompanionChatProps {
   onMusicRequest?: (query: string, autoPlay: boolean) => void;
   onStartBreathing?: (durationMinutes: number) => void;
   onStartPomodoro?: (durationMinutes: number) => void;
-  onNavigateTab?: (tab: 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS') => void;
+  onNavigateTab?: (
+    tab:
+      | 'PET'
+      | 'SHOP'
+      | 'GARDEN'
+      | 'FOCUS'
+      | 'AI_CHAT'
+      | 'MUSIC'
+      | 'LEADERBOARD'
+      | 'QUESTS'
+      | 'PROFILE'
+      | 'SETTINGS',
+    subFocusView?: 'CALENDAR' | 'TIMER'
+  ) => void;
   onMembershipChange?: () => Promise<void> | void;
   compact?: boolean;
   onClose?: () => void;
@@ -74,7 +87,18 @@ interface ChatAction {
   category?: 'lofi_focus' | 'nature_relax' | 'funny_video';
   platform?: 'spotify' | 'youtube';
   query?: string;
-  tab?: 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS';
+  tab?:
+    | 'PET'
+    | 'SHOP'
+    | 'GARDEN'
+    | 'FOCUS'
+    | 'AI_CHAT'
+    | 'MUSIC'
+    | 'LEADERBOARD'
+    | 'QUESTS'
+    | 'PROFILE'
+    | 'SETTINGS';
+  focusView?: 'CALENDAR' | 'TIMER';
   roomTopic?: string;
   roomName?: string;
   likesCount?: number;
@@ -359,12 +383,12 @@ export const AICompanionChat: React.FC<AICompanionChatProps> = ({
     for (const act of list) {
       if (act.type === 'ADD_CALENDAR_TASK' && act.calendarTasks && act.calendarTasks.length > 0) {
         appendCalendarTasksFromVoiceOrAI(act.calendarTasks);
-        onNavigateTab?.('FOCUS');
+        onNavigateTab?.('FOCUS', 'CALENDAR');
       } else if (act.type === 'JOIN_HOT_ROOM') {
         await onMembershipChange?.();
         onNavigateTab?.('GARDEN');
       } else if (act.type === 'NAVIGATE_TAB' && act.tab) {
-        onNavigateTab?.(act.tab);
+        onNavigateTab?.(act.tab, act.focusView);
       } else if (act.type === 'START_BREATHING' && onStartBreathing) {
         onStartBreathing(act.duration || 2);
       } else if (act.type === 'START_POMODORO' && onStartPomodoro) {

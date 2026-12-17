@@ -1,8 +1,10 @@
 import { GoogleGenAI, ThinkingLevel, Type, FunctionDeclaration } from '@google/genai';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import {
   getEnrichedRoomsList,
+  getRoomMetadata,
   recordUserJoinRoom,
+  recordUserVisitRoom,
   ensureUserRoomSession,
   resolveRoomTopicFromText
 } from '../routes/departments';
@@ -14,7 +16,6 @@ import {
   getAddressingFromPreference
 } from '../utils/petAddressing';
 
-const prisma = new PrismaClient();
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 
@@ -101,7 +102,7 @@ export interface ChatAction {
   category?: 'lofi_focus' | 'nature_relax' | 'funny_video';
   platform?: 'spotify' | 'youtube';
   query?: string;
-  tab?: 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS' | 'SETTINGS';
+  tab?: 'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'QUESTS' | 'PROFILE' | 'SETTINGS';
   roomTopic?: string;
   roomName?: string;
   likesCount?: number;
@@ -135,34 +136,80 @@ export interface ChatResponse {
 
 let aiTablesInitialized = false;
 
+function isSqlServerDb(): boolean {
+  const url = (process.env.DATABASE_URL || '').toLowerCase();
+  return !url.startsWith('file:');
+}
+
 export async function ensureAITables(): Promise<void> {
   if (aiTablesInitialized) return;
   try {
-    await prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "ai_brain_config" (
-        "user_id" TEXT NOT NULL PRIMARY KEY,
-        "custom_persona" TEXT NOT NULL DEFAULT '',
-        "intelligence_mode" TEXT NOT NULL DEFAULT 'DEEP_REASONING',
-        "custom_gemini_key" TEXT NOT NULL DEFAULT '',
-        "auto_learn_memory" INTEGER NOT NULL DEFAULT 1,
-        "updated_at" INTEGER NOT NULL
-      )
-    `);
+    if (isSqlServerDb()) {
+      await prisma.$executeRawUnsafe(`
+        IF OBJECT_ID('dbo.ai_brain_config', 'U') IS NULL
+        BEGIN
+          CREATE TABLE dbo.ai_brain_config (
+            user_id NVARCHAR(64) NOT NULL PRIMARY KEY,
+            custom_persona NVARCHAR(MAX) NOT NULL DEFAULT N'',
+            intelligence_mode NVARCHAR(50) NOT NULL DEFAULT N'DEEP_REASONING',
+            custom_gemini_key NVARCHAR(500) NOT NULL DEFAULT N'',
+            auto_learn_memory INT NOT NULL DEFAULT 1,
+            updated_at BIGINT NOT NULL
+          );
+        END
+      `);
 
-    await prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "ai_training_items" (
-        "id" TEXT NOT NULL PRIMARY KEY,
-        "user_id" TEXT NOT NULL,
-        "category" TEXT NOT NULL DEFAULT 'QA_PAIR',
-        "trigger_input" TEXT NOT NULL,
-        "ideal_response" TEXT NOT NULL,
-        "created_at" INTEGER NOT NULL
-      )
-    `);
+      await prisma.$executeRawUnsafe(`
+        IF OBJECT_ID('dbo.ai_training_items', 'U') IS NULL
+        BEGIN
+          CREATE TABLE dbo.ai_training_items (
+            id NVARCHAR(64) NOT NULL PRIMARY KEY,
+            user_id NVARCHAR(64) NOT NULL,
+            category NVARCHAR(50) NOT NULL DEFAULT N'QA_PAIR',
+            trigger_input NVARCHAR(500) NOT NULL,
+            ideal_response NVARCHAR(MAX) NOT NULL,
+            created_at BIGINT NOT NULL
+          );
+        END
+      `);
 
-    await prisma.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS "idx_ai_training_user" ON "ai_training_items"("user_id")
-    `);
+      await prisma.$executeRawUnsafe(`
+        IF NOT EXISTS (
+          SELECT 1 FROM sys.indexes
+          WHERE name = 'idx_ai_training_user'
+            AND object_id = OBJECT_ID('dbo.ai_training_items')
+        )
+        BEGIN
+          CREATE INDEX idx_ai_training_user ON dbo.ai_training_items(user_id);
+        END
+      `);
+    } else {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "ai_brain_config" (
+          "user_id" TEXT NOT NULL PRIMARY KEY,
+          "custom_persona" TEXT NOT NULL DEFAULT '',
+          "intelligence_mode" TEXT NOT NULL DEFAULT 'DEEP_REASONING',
+          "custom_gemini_key" TEXT NOT NULL DEFAULT '',
+          "auto_learn_memory" INTEGER NOT NULL DEFAULT 1,
+          "updated_at" INTEGER NOT NULL
+        )
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "ai_training_items" (
+          "id" TEXT NOT NULL PRIMARY KEY,
+          "user_id" TEXT NOT NULL,
+          "category" TEXT NOT NULL DEFAULT 'QA_PAIR',
+          "trigger_input" TEXT NOT NULL,
+          "ideal_response" TEXT NOT NULL,
+          "created_at" INTEGER NOT NULL
+        )
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS "idx_ai_training_user" ON "ai_training_items"("user_id")
+      `);
+    }
 
     aiTablesInitialized = true;
   } catch (err) {
@@ -308,8 +355,9 @@ function extractSongTitle(text: string): string {
   const clean = text.trim();
 
   const patterns = [
-    /(?:mở|bật|phát|nghe|tìm|chơi)\s+(?:cho\s+(?:tôi|mình|anh|chị|em|chủ\s*nhân)\s+)?(?:nghe\s+)?(?:bài\s+hát|bài\s+nhạc|bản\s+nhạc|ca\s+khúc|bài|nhạc)\s+(.+)/i,
-    /(?:cho\s+(?:tôi|mình|anh|chị|em|chủ\s*nhân)\s+nghe)\s+(?:bài\s+hát|bài\s+nhạc|bài|nhạc)\s+(.+)/i,
+    /(?:bật|mở|phát|nghe|chơi|tìm)\s+(?:nhạc\s+)?theo\s+(?:yêu\s+cầu\s+)?(?:bài\s+hát|bài\s+nhạc|ca\s+khúc|bản\s+nhạc|bài|nhạc)?\s*(.+)/i,
+    /(?:mở|bật|phát|nghe|tìm|chơi)\s+(?:cho\s+(?:tôi|mình|anh|chị|em|đại\s*ca|chủ\s*nhân)\s+)?(?:nghe\s+)?(?:bài\s+hát|bài\s+nhạc|bản\s+nhạc|ca\s+khúc|bài|nhạc)\s+(.+)/i,
+    /(?:cho\s+(?:tôi|mình|anh|chị|em|đại\s*ca|chủ\s*nhân)\s+nghe)\s+(?:bài\s+hát|bài\s+nhạc|bài|nhạc)\s+(.+)/i,
     /^(?:bài\s+hát|bài\s+nhạc|ca\s+khúc)\s+(.+)/i
   ];
 
@@ -376,7 +424,15 @@ function isMediaIntent(userMessage: string): boolean {
     'thức dậy',
     'bạn bè',
     'hướng dẫn',
-    'đổi thú'
+    'đổi thú',
+    'trang nhạc',
+    'mục nhạc',
+    'cài lịch',
+    'hẹn lịch',
+    'đặt lịch',
+    'lịch làm việc',
+    'trang cá nhân',
+    'cài đặt'
   ];
 
   if (excludedKeywords.some(k => lower.includes(k))) {
@@ -460,6 +516,133 @@ function detectExplicitAppCommand(
     };
   }
 
+  // =========================================================================
+  // ƯU TIÊN 1: RA LỆNH MỞ TỪNG TRANG
+  // =========================================================================
+  if (
+    ['mở cửa hàng', 'vào cửa hàng', 'trang cửa hàng', 'mở shop', 'vào shop', 'mua đồ', 'mua vật phẩm'].some(k =>
+      lowerMsg.includes(k)
+    )
+  ) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'SHOP' },
+      reply: `Dạ, ${selfName} mở trang Cửa Hàng vật phẩm cho ${callName} ngay ạ! 🛍️✨`
+    };
+  }
+  if (['mở nhiệm vụ', 'vào nhiệm vụ', 'trang nhiệm vụ', 'xem nhiệm vụ', 'thanh nhiệm vụ'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'QUESTS' },
+      reply: `Dạ, ${selfName} mở trang Nhiệm Vụ hàng ngày cho ${callName} ngay ạ! 🎯`
+    };
+  }
+  if (['mở bảng xếp hạng', 'mở xếp hạng', 'trang xếp hạng', 'xem bảng xếp hạng', 'bảng xếp hạng'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'LEADERBOARD' },
+      reply: `Dạ, ${selfName} mở Bảng Xếp Hạng cho ${callName} xem ngay ạ! 🏆`
+    };
+  }
+  if (['mở phòng chung', 'vào phòng chung', 'trang phòng chung', 'vào khu vườn', 'mở khu vườn', 'vườn chung'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'GARDEN' },
+      reply: `Dạ, ${selfName} đưa ${callName} vào Khu Vườn & Phòng Chung ngay ạ! 🌸`
+    };
+  }
+  if (
+    !['cài lịch', 'hẹn lịch', 'đặt lịch', 'lên lịch', 'tạo lịch', 'thêm lịch', 'ghi vào lịch'].some(k => lowerMsg.includes(k)) &&
+    ['mở lịch', 'mở trang lịch', 'vào lịch', 'xem lịch', 'mở lịch làm việc', 'vào lịch làm việc', 'lịch làm việc'].some(k =>
+      lowerMsg.includes(k)
+    )
+  ) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'FOCUS', focusView: 'CALENDAR' },
+      reply: `Dạ, ${selfName} mở trang Lịch Làm Việc cho ${callName} ngay ạ! 📅`
+    };
+  }
+  if (['mở trang pomodoro', 'vào trang pomodoro', 'mở trang hẹn giờ', 'mở trang đồng hồ'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'FOCUS', focusView: 'TIMER' },
+      reply: `Dạ, ${selfName} mở trang Đồng Hồ Pomodoro cho ${callName} ngay ạ! ⏱️`
+    };
+  }
+  if (['mở trang nhạc', 'vào trang nhạc', 'mở mục nhạc', 'trang nhạc'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'MUSIC' },
+      reply: `Dạ, ${selfName} mở trang Nhạc cho ${callName} rồi ạ! 🎵`
+    };
+  }
+  if (['mở trang cá nhân', 'vào trang cá nhân', 'trang cá nhân', 'mở hồ sơ', 'hồ sơ cá nhân'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'PROFILE' },
+      reply: `Dạ, ${selfName} mở Trang Cá Nhân cho ${callName} ngay ạ! 👤`
+    };
+  }
+  if (['mở cài đặt', 'mở trang cài đặt', 'vào cài đặt', 'trang cài đặt'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'SETTINGS' },
+      reply: `Dạ, ${selfName} mở trang Cài Đặt cho ${callName} ngay ạ! ⚙️`
+    };
+  }
+  if (['mở phòng thú cưng', 'về phòng thú cưng', 'về trang chủ', 'mở trang chủ'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'NAVIGATE_TAB', tab: 'PET' },
+      reply: `Dạ, ${selfName} đưa ${callName} về trang Phòng Thú Cưng ngay ạ! 🐾`
+    };
+  }
+  if (['bài tập hít thở', 'tập hít thở', 'bắt đầu hít thở', 'hít thở 4-7-8'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'START_BREATHING', duration: 2 },
+      reply: `Dạ, ${callName} cùng ${selfName} hít thở sâu theo nhịp 4-7-8 trong 2 phút để thư giãn tâm trí nhé! 🌬️🌿`
+    };
+  }
+
+  // =========================================================================
+  // ƯU TIÊN 2: CÀI LỊCH / HẸN GIỜ / POMODORO
+  // =========================================================================
+  if (
+    ['bật pomodoro', 'mở pomodoro', 'hẹn giờ tập trung', 'bắt đầu pomodoro', 'đếm ngược'].some(k =>
+      lowerMsg.includes(k)
+    ) ||
+    /^(?:pomodoro|hẹn\s+giờ|cài\s+giờ)\s*\d*/i.test(lowerMsg)
+  ) {
+    const digitMatch = lowerMsg.match(/(\d+)/);
+    const duration = digitMatch ? Math.min(180, Math.max(1, parseInt(digitMatch[1], 10))) : 25;
+    return {
+      action: { type: 'START_POMODORO', duration },
+      reply: `Dạ, ${selfName} đã khởi động đồng hồ tập trung Pomodoro ${duration} phút cho ${callName} rồi ạ! ⏱️💪`
+    };
+  }
+
+  // =========================================================================
+  // ƯU TIÊN 3: BẬT NHẠC & BẬT THEO BÀI YÊU CẦU
+  // =========================================================================
+  if (['tắt nhạc', 'tắc nhạc', 'dừng nhạc', 'ngừng nhạc'].some(k => lowerMsg.includes(k))) {
+    return {
+      action: { type: 'STOP_MUSIC' },
+      reply: `Dạ, ${selfName} đã tắt nhạc cho ${callName} rồi ạ! 🔇`
+    };
+  }
+  if (isMediaIntent(userMessage)) {
+    const extractedSong = extractSongTitle(userMessage);
+    const genericLofi = ['lofi', 'lo fi', 'lo-fi', 'lô phi', 'thư giãn', 'chill', 'nền'].includes(
+      extractedSong.toLowerCase()
+    );
+    const songQuery = extractedSong && !genericLofi ? extractedSong : '';
+    return {
+      action: {
+        type: 'PLAY_MEDIA',
+        category: 'lofi_focus',
+        platform: 'youtube',
+        query: songQuery || 'nhạc lofi chill học bài'
+      },
+      reply: songQuery
+        ? `Dạ, ${selfName} mở bài "${songQuery}" theo yêu cầu của ${callName} ngay đây ạ! 🎵`
+        : `Dạ, ${selfName} bật nhạc Lofi Chill thư giãn cho ${callName} nghe ngay nhé! 🎧`
+    };
+  }
+
+  // =========================================================================
+  // MỤC 4: CHĂM SÓC THÚ CƯNG & ĐỔI BỐI CẢNH PHÒNG
+  // =========================================================================
   if (
     ['cho ăn', 'cho pet ăn', 'cho bé ăn', 'cho thú ăn', 'cho em ăn', 'ăn đi', 'măm măm', 'bón cho ăn'].some(k =>
       lowerMsg.includes(k)
@@ -516,71 +699,6 @@ function detectExplicitAppCommand(
     return {
       action: { type: 'CHANGE_ROOM', room: 'beach' },
       reply: `Dạ, ${selfName} đưa ${callName} ra Bãi Biển nghe sóng vỗ rì rào ngay đây ạ! 🏖️`
-    };
-  }
-  if (
-    ['mở cửa hàng', 'vào cửa hàng', 'mở shop', 'vào shop', 'mua đồ', 'mua vật phẩm'].some(k => lowerMsg.includes(k))
-  ) {
-    return {
-      action: { type: 'NAVIGATE_TAB', tab: 'SHOP' },
-      reply: `Dạ, ${selfName} mở Cửa Hàng vật phẩm cho ${callName} mua sắm ngay ạ! 🛍️✨`
-    };
-  }
-  if (['mở nhiệm vụ', 'xem nhiệm vụ', 'làm nhiệm vụ', 'nhận thưởng nhiệm vụ'].some(k => lowerMsg.includes(k))) {
-    return {
-      action: { type: 'NAVIGATE_TAB', tab: 'QUESTS' },
-      reply: `Dạ, ${selfName} mở bảng Nhiệm Vụ hàng ngày cho ${callName} ngay ạ! 🎯`
-    };
-  }
-  if (['mở bảng xếp hạng', 'xem bảng xếp hạng', 'bảng xếp hạng'].some(k => lowerMsg.includes(k))) {
-    return {
-      action: { type: 'NAVIGATE_TAB', tab: 'LEADERBOARD' },
-      reply: `Dạ, ${selfName} mở Bảng Xếp Hạng đóng góp cho ${callName} xem ngay ạ! 🏆`
-    };
-  }
-  if (['mở phòng chung', 'vào khu vườn', 'mở khu vườn'].some(k => lowerMsg.includes(k))) {
-    return {
-      action: { type: 'NAVIGATE_TAB', tab: 'GARDEN' },
-      reply: `Dạ, ${selfName} đưa ${callName} vào Khu Vườn & Phòng Chung ngay ạ! 🌸`
-    };
-  }
-  if (['tắt nhạc', 'tắc nhạc', 'dừng nhạc', 'ngừng nhạc'].some(k => lowerMsg.includes(k))) {
-    return {
-      action: { type: 'STOP_MUSIC' },
-      reply: `Dạ, ${selfName} đã tắt nhạc cho ${callName} rồi ạ! 🔇`
-    };
-  }
-  if (
-    ['bật pomodoro', 'mở pomodoro', 'hẹn giờ tập trung', 'bắt đầu pomodoro', 'đếm ngược'].some(k =>
-      lowerMsg.includes(k)
-    ) ||
-    /^(?:pomodoro|hẹn\s+giờ|cài\s+giờ)\s*\d*/i.test(lowerMsg)
-  ) {
-    const digitMatch = lowerMsg.match(/(\d+)/);
-    const duration = digitMatch ? Math.min(180, Math.max(1, parseInt(digitMatch[1], 10))) : 25;
-    return {
-      action: { type: 'START_POMODORO', duration },
-      reply: `Dạ, ${selfName} đã khởi động đồng hồ tập trung Pomodoro ${duration} phút cho ${callName} rồi ạ! Mình cùng tập trung cao độ nhé! ⏱️💪`
-    };
-  }
-  if (['bài tập hít thở', 'tập hít thở', 'bắt đầu hít thở', 'hít thở 4-7-8'].some(k => lowerMsg.includes(k))) {
-    return {
-      action: { type: 'START_BREATHING', duration: 2 },
-      reply: `Dạ, ${callName} cùng ${selfName} hít thở sâu theo nhịp 4-7-8 trong 2 phút để thư giãn tâm trí nhé! 🌬️🌿`
-    };
-  }
-  if (isMediaIntent(userMessage)) {
-    const extractedSong = extractSongTitle(userMessage);
-    return {
-      action: {
-        type: 'PLAY_MEDIA',
-        category: 'lofi_focus',
-        platform: 'youtube',
-        query: extractedSong || 'nhạc lofi chill học bài'
-      },
-      reply: extractedSong
-        ? `Dạ, ${selfName} mở bài "${extractedSong}" cho ${callName} nghe ngay đây ạ! 🎵`
-        : `Dạ, ${selfName} bật nhạc Lofi Chill thư giãn cho ${callName} nghe ngay nhé! 🎧`
     };
   }
 
@@ -954,13 +1072,13 @@ const controlTimerDeclaration: FunctionDeclaration = {
 const navigateWebDeclaration: FunctionDeclaration = {
   name: 'navigateWeb',
   description:
-    'Chuyển trang hoặc mở các phân hệ của ứng dụng OfficePet: Lịch làm việc & Pomodoro (FOCUS), Phòng thú cưng (PET), Cửa hàng (SHOP), Khu vườn / Phòng chung (GARDEN), Trợ lý AI (AI_CHAT), Nhạc Lofi (MUSIC), Bảng xếp hạng (LEADERBOARD), Nhiệm vụ (QUESTS), Cài đặt (SETTINGS).',
+    'Chuyển trang hoặc mở các phân hệ của ứng dụng OfficePet: Lịch làm việc & Pomodoro (FOCUS), Phòng thú cưng (PET), Cửa hàng (SHOP), Khu vườn / Phòng chung (GARDEN), Trợ lý AI (AI_CHAT), Nhạc Lofi (MUSIC), Bảng xếp hạng (LEADERBOARD), Nhiệm vụ (QUESTS), Trang cá nhân (PROFILE), Cài đặt (SETTINGS).',
   parameters: {
     type: Type.OBJECT,
     properties: {
       tab: {
         type: Type.STRING,
-        description: "Tên phân hệ: 'FOCUS', 'PET', 'SHOP', 'GARDEN', 'AI_CHAT', 'MUSIC', 'LEADERBOARD', 'QUESTS', 'SETTINGS'."
+        description: "Tên phân hệ: 'FOCUS', 'PET', 'SHOP', 'GARDEN', 'AI_CHAT', 'MUSIC', 'LEADERBOARD', 'QUESTS', 'PROFILE', 'SETTINGS'."
       },
       focusView: {
         type: Type.STRING,
@@ -1094,9 +1212,12 @@ export class AIService {
   static async resolveActiveGeminiKey(userId?: string | null): Promise<string> {
     try {
       await ensureAITables();
+      const mssql = isSqlServerDb();
       if (userId) {
         const rows = await prisma.$queryRawUnsafe<Array<{ custom_gemini_key: string }>>(
-          `SELECT "custom_gemini_key" FROM "ai_brain_config" WHERE "user_id" = ?`,
+          mssql
+            ? `SELECT custom_gemini_key FROM dbo.ai_brain_config WHERE user_id = @P1`
+            : `SELECT "custom_gemini_key" FROM "ai_brain_config" WHERE "user_id" = ?`,
           userId
         );
         const userKey = rows[0]?.custom_gemini_key?.trim();
@@ -1106,7 +1227,9 @@ export class AIService {
         return GEMINI_API_KEY.trim();
       }
       const fallbackRows = await prisma.$queryRawUnsafe<Array<{ custom_gemini_key: string }>>(
-        `SELECT "custom_gemini_key" FROM "ai_brain_config" WHERE LENGTH(TRIM("custom_gemini_key")) > 10 ORDER BY "updated_at" DESC`
+        mssql
+          ? `SELECT TOP 1 custom_gemini_key FROM dbo.ai_brain_config WHERE LEN(LTRIM(RTRIM(custom_gemini_key))) > 10 ORDER BY updated_at DESC`
+          : `SELECT "custom_gemini_key" FROM "ai_brain_config" WHERE LENGTH(TRIM("custom_gemini_key")) > 10 ORDER BY "updated_at" DESC LIMIT 1`
       );
       const anyKey = fallbackRows[0]?.custom_gemini_key?.trim();
       if (anyKey && anyKey.length > 10) return anyKey;
@@ -1129,6 +1252,7 @@ export class AIService {
     };
   }> {
     await ensureAITables();
+    const mssql = isSqlServerDb();
 
     const rows = await prisma.$queryRawUnsafe<
       Array<{
@@ -1139,7 +1263,9 @@ export class AIService {
         auto_learn_memory: number;
       }>
     >(
-      `SELECT "user_id", "custom_persona", "intelligence_mode", "custom_gemini_key", "auto_learn_memory" FROM "ai_brain_config" WHERE "user_id" = ?`,
+      mssql
+        ? `SELECT user_id, custom_persona, intelligence_mode, custom_gemini_key, auto_learn_memory FROM dbo.ai_brain_config WHERE user_id = @P1`
+        : `SELECT "user_id", "custom_persona", "intelligence_mode", "custom_gemini_key", "auto_learn_memory" FROM "ai_brain_config" WHERE "user_id" = ?`,
       userId
     );
 
@@ -1148,7 +1274,9 @@ export class AIService {
       const defaultPersona =
         'Trợ lý AI đa năng có tư duy logic sâu sắc: giỏi Lập trình & Công nghệ, giải quyết bài toán khó, tư vấn phương pháp học tập Deep Work và luôn thấu hiểu cảm xúc của chủ nhân.';
       await prisma.$executeRawUnsafe(
-        `INSERT INTO "ai_brain_config" ("user_id", "custom_persona", "intelligence_mode", "custom_gemini_key", "auto_learn_memory", "updated_at") VALUES (?, ?, 'DEEP_REASONING', '', 1, ?)`,
+        mssql
+          ? `IF NOT EXISTS (SELECT 1 FROM dbo.ai_brain_config WHERE user_id = @P1) INSERT INTO dbo.ai_brain_config (user_id, custom_persona, intelligence_mode, custom_gemini_key, auto_learn_memory, updated_at) VALUES (@P1, @P2, N'DEEP_REASONING', N'', 1, @P3)`
+          : `INSERT OR IGNORE INTO "ai_brain_config" ("user_id", "custom_persona", "intelligence_mode", "custom_gemini_key", "auto_learn_memory", "updated_at") VALUES (?, ?, 'DEEP_REASONING', '', 1, ?)`,
         userId,
         defaultPersona,
         Date.now()
@@ -1169,10 +1297,12 @@ export class AIService {
         category: string;
         trigger_input: string;
         ideal_response: string;
-        created_at: number;
+        created_at: number | bigint;
       }>
     >(
-      `SELECT "id", "user_id", "category", "trigger_input", "ideal_response", "created_at" FROM "ai_training_items" WHERE "user_id" = ? ORDER BY "created_at" DESC`,
+      mssql
+        ? `SELECT id, user_id, category, trigger_input, ideal_response, created_at FROM dbo.ai_training_items WHERE user_id = @P1 ORDER BY created_at DESC`
+        : `SELECT "id", "user_id", "category", "trigger_input", "ideal_response", "created_at" FROM "ai_training_items" WHERE "user_id" = ? ORDER BY "created_at" DESC`,
       userId
     );
 
@@ -1202,7 +1332,9 @@ export class AIService {
 
       for (const s of starters) {
         await prisma.$executeRawUnsafe(
-          `INSERT OR IGNORE INTO "ai_training_items" ("id", "user_id", "category", "trigger_input", "ideal_response", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
+          mssql
+            ? `IF NOT EXISTS (SELECT 1 FROM dbo.ai_training_items WHERE id = @P1) INSERT INTO dbo.ai_training_items (id, user_id, category, trigger_input, ideal_response, created_at) VALUES (@P1, @P2, @P3, @P4, @P5, @P6)`
+            : `INSERT OR IGNORE INTO "ai_training_items" ("id", "user_id", "category", "trigger_input", "ideal_response", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
           s.id,
           userId,
           s.cat,
@@ -1213,7 +1345,9 @@ export class AIService {
       }
 
       itemRows = await prisma.$queryRawUnsafe(
-        `SELECT "id", "user_id", "category", "trigger_input", "ideal_response", "created_at" FROM "ai_training_items" WHERE "user_id" = ? ORDER BY "created_at" DESC`,
+        mssql
+          ? `SELECT id, user_id, category, trigger_input, ideal_response, created_at FROM dbo.ai_training_items WHERE user_id = @P1 ORDER BY created_at DESC`
+          : `SELECT "id", "user_id", "category", "trigger_input", "ideal_response", "created_at" FROM "ai_training_items" WHERE "user_id" = ? ORDER BY "created_at" DESC`,
         userId
       );
     }
@@ -1275,9 +1409,12 @@ export class AIService {
       data.customGeminiKey !== undefined
         ? data.customGeminiKey.trim()
         : current.config.customGeminiKey || '';
+    const mssql = isSqlServerDb();
 
     await prisma.$executeRawUnsafe(
-      `UPDATE "ai_brain_config" SET "custom_persona" = ?, "intelligence_mode" = ?, "auto_learn_memory" = ?, "custom_gemini_key" = ?, "updated_at" = ? WHERE "user_id" = ?`,
+      mssql
+        ? `UPDATE dbo.ai_brain_config SET custom_persona = @P1, intelligence_mode = @P2, auto_learn_memory = @P3, custom_gemini_key = @P4, updated_at = @P5 WHERE user_id = @P6`
+        : `UPDATE "ai_brain_config" SET "custom_persona" = ?, "intelligence_mode" = ?, "auto_learn_memory" = ?, "custom_gemini_key" = ?, "updated_at" = ? WHERE "user_id" = ?`,
       nextPersona,
       nextMode,
       nextAutoLearn,
@@ -1301,9 +1438,12 @@ export class AIService {
     const validCat: AITrainingCategory = ['QA_PAIR', 'MEMORY_FACT', 'KNOWLEDGE_DOC'].includes(category)
       ? category
       : 'QA_PAIR';
+    const mssql = isSqlServerDb();
 
     await prisma.$executeRawUnsafe(
-      `INSERT INTO "ai_training_items" ("id", "user_id", "category", "trigger_input", "ideal_response", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
+      mssql
+        ? `INSERT INTO dbo.ai_training_items (id, user_id, category, trigger_input, ideal_response, created_at) VALUES (@P1, @P2, @P3, @P4, @P5, @P6)`
+        : `INSERT INTO "ai_training_items" ("id", "user_id", "category", "trigger_input", "ideal_response", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
       id,
       userId,
       validCat,
@@ -1324,8 +1464,11 @@ export class AIService {
 
   static async deleteTrainingItem(userId: string, itemId: string): Promise<void> {
     await ensureAITables();
+    const mssql = isSqlServerDb();
     await prisma.$executeRawUnsafe(
-      `DELETE FROM "ai_training_items" WHERE "id" = ? AND "user_id" = ?`,
+      mssql
+        ? `DELETE FROM dbo.ai_training_items WHERE id = @P1 AND user_id = @P2`
+        : `DELETE FROM "ai_training_items" WHERE "id" = ? AND "user_id" = ?`,
       itemId,
       userId
     );
@@ -1341,30 +1484,48 @@ export class AIService {
     action: ChatAction;
   } | null> {
     const resolvedTopic = resolveRoomTopicFromText(topicInput);
-    let rooms = await getEnrichedRoomsList(userId, resolvedTopic);
+    const user = await prisma.user.findUnique({ where: { id: userId }, include: { preference: true } });
+    if (!user) return null;
+
+    let rooms = (await getEnrichedRoomsList(userId, resolvedTopic)).filter(
+      r => !r.hasPassword || r.isMainRoom || r.ownerId === userId
+    );
     if (rooms.length === 0) {
-      rooms = await getEnrichedRoomsList(userId, 'ALL');
+      rooms = (await getEnrichedRoomsList(userId, 'ALL')).filter(
+        r => !r.hasPassword || r.isMainRoom || r.ownerId === userId
+      );
     }
     if (rooms.length === 0) return null;
 
     const hottest = rooms[0];
     const dept = await prisma.department.findUnique({ where: { id: hottest.id } });
-    const user = await prisma.user.findUnique({ where: { id: userId }, include: { preference: true } });
-    if (!dept || !user) return null;
+    if (!dept) return null;
 
     const addr = getAddressingFromPreference(user.preference);
     const activeCall = callName || addr.callName;
     const activeSelf = selfName || addr.selfName;
 
-    const wasAlreadyInSameRoom = user.deptId === dept.id;
-    await prisma.user.update({
-      where: { id: userId },
-      data: { orgId: dept.orgId, deptId: dept.id }
-    });
-    if (!wasAlreadyInSameRoom) {
-      await recordUserJoinRoom(userId, dept.id);
+    let ownsPersonalRoom = false;
+    if (user.deptId && user.deptId !== dept.id) {
+      const curMeta = await getRoomMetadata(user.deptId);
+      if (curMeta && !curMeta.is_system && curMeta.owner_id === userId) {
+        ownsPersonalRoom = true;
+      }
+    }
+
+    if (ownsPersonalRoom) {
+      await recordUserVisitRoom(userId, dept.id);
     } else {
-      await ensureUserRoomSession(userId, dept.id);
+      const wasAlreadyInSameRoom = user.deptId === dept.id;
+      await prisma.user.update({
+        where: { id: userId },
+        data: { orgId: dept.orgId, deptId: dept.id }
+      });
+      if (!wasAlreadyInSameRoom) {
+        await recordUserJoinRoom(userId, dept.id);
+      } else {
+        await ensureUserRoomSession(userId, dept.id);
+      }
     }
 
     return {

@@ -1,11 +1,10 @@
 import { Router, Response } from 'express';
 import axios from 'axios';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { QuestService } from '../services/questService';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // Curated Royalty-Free Pixel Lofi Tracks with reliable direct audio streams
 const LOFI_LIBRARY = [

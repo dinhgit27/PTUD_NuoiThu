@@ -10,7 +10,7 @@ import { WorkCalendar } from './components/WorkCalendar';
 import { AICompanionChat } from './components/AICompanionChat';
 import { SharedGarden } from './components/SharedGarden';
 import { MusicPlayer } from './components/MusicPlayer';
-import { AdminConsole } from './components/AdminConsole';
+import { AdminConsole, ADMIN_NAV_ITEMS, AdminSection } from './components/AdminConsole';
 import { AuthModal } from './components/AuthModal';
 import { DepartmentWorkspace } from './components/DepartmentWorkspace';
 import { PetShop } from './components/PetShop';
@@ -69,6 +69,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<
     'PET' | 'SHOP' | 'GARDEN' | 'FOCUS' | 'AI_CHAT' | 'MUSIC' | 'LEADERBOARD' | 'DEPARTMENT' | 'QUESTS' | 'PROFILE' | 'SETTINGS' | 'ADMIN'
   >('PET');
+  const [adminSection, setAdminSection] = useState<AdminSection>('SYSTEM');
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isOverlayVisible, setIsOverlayVisible] = useState(true);
@@ -107,8 +108,21 @@ export const App: React.FC = () => {
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
   const pipWindowRef = useRef<any>(null);
 
-  // Initialize default web background music (/audio/bgm_lofi.mp3)
+  const [hasCheckedAuth, setHasCheckedAuth] = useState(false);
+
+  // Initialize default web background music (/audio/bgm_lofi.mp3) — disabled for ADMIN role
+  const isAdminUser = user?.role === 'ADMIN';
   useEffect(() => {
+    if (!hasCheckedAuth || isAdminUser) {
+      if (bgmRef.current) {
+        bgmRef.current.pause();
+        bgmRef.current.currentTime = 0;
+        bgmRef.current = null;
+      }
+      setIsBgmPlaying(false);
+      return;
+    }
+
     const audio = new Audio('/audio/bgm_lofi.mp3');
     audio.loop = true;
     audio.volume = 0.32;
@@ -148,7 +162,7 @@ export const App: React.FC = () => {
       audio.pause();
       bgmRef.current = null;
     };
-  }, []);
+  }, [hasCheckedAuth, isAdminUser]);
 
   // Automatically mute/pause BGM when user disables sound or enters quiet/DND mode
   useEffect(() => {
@@ -201,6 +215,7 @@ export const App: React.FC = () => {
   };
 
   const resumeDefaultBgm = () => {
+    if (user?.role === 'ADMIN') return;
     bgmManualOffRef.current = false;
     setMusicRequest({ query: '__STOP_MUSIC__', autoPlay: false, requestId: Date.now() });
     if (bgmRef.current) {
@@ -220,7 +235,6 @@ export const App: React.FC = () => {
   // Profile modal
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isBootComplete, setIsBootComplete] = useState(false);
-  const [hasCheckedAuth, setHasCheckedAuth] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
 
@@ -657,7 +671,17 @@ export const App: React.FC = () => {
       if (action === 'resumeBgm') h.resumeDefaultBgm();
       if (action === 'showDashboard') bridge.showDashboard();
       if (action === 'changeRoom' && payload) setPetRoomTheme(payload);
-      if (action === 'navigateTab' && payload) setActiveTab(payload);
+      if (action === 'navigateTab' && payload) {
+        if (payload === 'FOCUS_CALENDAR') {
+          setFocusView('CALENDAR');
+          setActiveTab('FOCUS');
+        } else if (payload === 'FOCUS_TIMER') {
+          setFocusView('TIMER');
+          setActiveTab('FOCUS');
+        } else {
+          setActiveTab(payload);
+        }
+      }
       if (action === 'openModal') {
         if (payload === 'FRIENDS') setIsFriendsOpen(true);
         if (payload === 'GUIDE') setIsGuideModalOpen(true);
@@ -761,6 +785,16 @@ export const App: React.FC = () => {
   };
 
   const canManageSystem = user?.role === 'ADMIN';
+
+  // Role ADMIN không có Trang Cá Nhân hoặc các tab thú cưng của USER
+  useEffect(() => {
+    if (user?.role === 'ADMIN') {
+      if (isProfileOpen) setIsProfileOpen(false);
+      if (activeTab !== 'ADMIN' && activeTab !== 'SETTINGS') {
+        setActiveTab('ADMIN');
+      }
+    }
+  }, [user?.role, activeTab, isProfileOpen]);
   const roleLabel: Record<User['role'], string> = {
     USER: 'Người dùng',
     ADMIN: 'Quản trị viên'
@@ -993,25 +1027,40 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          {/* User Profile Pill (Opens Standalone Profile Page Tab) */}
+          {/* User Profile Pill (USER opens Profile; ADMIN has no Profile page) */}
           {user ? (
             <div className="flex items-center gap-2 pl-2 sm:pl-3 border-l-2 border-slate-800">
-              <button
-                type="button"
-                onClick={() => setActiveTab('PROFILE')}
-                title="Mở Trang Cá Nhân & Hồ sơ tài khoản"
-                className="flex items-center gap-2 hover:opacity-90 transition group cursor-pointer text-left"
-              >
-                <div className="w-8 h-8 rounded-md bg-amber-400 border-2 border-slate-950 flex items-center justify-center text-xs font-black text-slate-950 shadow-[1px_1px_0px_#000] shrink-0 group-hover:scale-105 transition-transform">
-                  {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
-                </div>
-                <div className="text-right hidden sm:block">
-                  <div className="text-xs font-black text-amber-300 leading-tight truncate max-w-[120px]">{user.fullName}</div>
-                  <div className="text-[10px] text-slate-400 leading-tight">
-                    {canManageSystem ? 'Quản trị viên' : user.department?.name || 'Thành viên'}
+              {canManageSystem ? (
+                <div
+                  title="Tài khoản Quản trị viên"
+                  className="flex items-center gap-2 text-left select-none"
+                >
+                  <div className="w-8 h-8 rounded-md bg-amber-400 border-2 border-slate-950 flex items-center justify-center text-xs font-black text-slate-950 shadow-[1px_1px_0px_#000] shrink-0">
+                    <ShieldCheck size={16} />
+                  </div>
+                  <div className="text-right hidden sm:block">
+                    <div className="text-xs font-black text-amber-300 leading-tight truncate max-w-[120px]">{user.fullName}</div>
+                    <div className="text-[10px] text-slate-400 leading-tight">Quản trị viên</div>
                   </div>
                 </div>
-              </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('PROFILE')}
+                  title="Mở Trang Cá Nhân & Hồ sơ tài khoản"
+                  className="flex items-center gap-2 hover:opacity-90 transition group cursor-pointer text-left"
+                >
+                  <div className="w-8 h-8 rounded-md bg-amber-400 border-2 border-slate-950 flex items-center justify-center text-xs font-black text-slate-950 shadow-[1px_1px_0px_#000] shrink-0 group-hover:scale-105 transition-transform">
+                    {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
+                  </div>
+                  <div className="text-right hidden sm:block">
+                    <div className="text-xs font-black text-amber-300 leading-tight truncate max-w-[120px]">{user.fullName}</div>
+                    <div className="text-[10px] text-slate-400 leading-tight">
+                      {user.department?.name || 'Thành viên'}
+                    </div>
+                  </div>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleLogout}
@@ -1077,7 +1126,7 @@ export const App: React.FC = () => {
                 <div className="flex items-center gap-2 px-1">
                   <Menu size={15} className="text-amber-400" />
                   <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
-                    Danh mục chính
+                    {canManageSystem ? 'Quản trị hệ thống' : 'Danh mục chính'}
                   </span>
                 </div>
                 <button
@@ -1246,6 +1295,34 @@ export const App: React.FC = () => {
                     )}
                   </button>
                 )}
+                {canManageSystem && (
+                  <>
+                    {ADMIN_NAV_ITEMS.map(item => {
+                      const isCurrent = activeTab === 'ADMIN' && adminSection === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('ADMIN');
+                            setAdminSection(item.id);
+                          }}
+                          className={`w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between group ${
+                            isCurrent ? 'pixel-tab-active' : 'pixel-tab-inactive'
+                          }`}
+                        >
+                          <span className="group-hover:translate-x-1 transition-transform truncate">{item.label}</span>
+                          {isCurrent ? (
+                            <span className="w-2 h-2 rounded-full bg-slate-950 shrink-0" />
+                          ) : (
+                            <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity shrink-0">▶</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <div className="my-2 border-t border-slate-700/80" />
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setActiveTab('SETTINGS')}
@@ -1263,38 +1340,6 @@ export const App: React.FC = () => {
                     <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
                   )}
                 </button>
-                {canManageSystem && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('ADMIN')}
-                      className={`w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between group ${
-                        activeTab === 'ADMIN' ? 'pixel-tab-active' : 'pixel-tab-inactive'
-                      }`}
-                    >
-                      <span className="group-hover:translate-x-1 transition-transform">Quản Trị Hệ Thống</span>
-                      {activeTab === 'ADMIN' ? (
-                        <span className="w-2 h-2 rounded-full bg-slate-950" />
-                      ) : (
-                        <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('PROFILE')}
-                      className={`w-full h-10 px-3.5 rounded-lg font-black text-xs tracking-wide transition flex items-center justify-between group ${
-                        activeTab === 'PROFILE' ? 'pixel-tab-active' : 'pixel-tab-inactive'
-                      }`}
-                    >
-                      <span className="group-hover:translate-x-1 transition-transform">Trang Cá Nhân Admin</span>
-                      {activeTab === 'PROFILE' ? (
-                        <span className="w-2 h-2 rounded-full bg-slate-950" />
-                      ) : (
-                        <span className="text-[10px] opacity-0 group-hover:opacity-100 text-amber-300 font-mono transition-opacity">▶</span>
-                      )}
-                    </button>
-                  </>
-                )}
               </nav>
             </div>
           </aside>
@@ -1772,6 +1817,11 @@ export const App: React.FC = () => {
             currentUser={user}
             onMembershipChange={handleRefreshUser}
             onOpenFriends={() => setIsFriendsOpen(true)}
+            isBgmPlaying={isBgmPlaying}
+            onToggleBgm={() => {
+              if (isBgmPlaying) stopAllMusic();
+              else resumeDefaultBgm();
+            }}
           />
         )}
 
@@ -1913,7 +1963,12 @@ export const App: React.FC = () => {
           <AICompanionChat
             pet={pet}
             onPetStateChange={handlePetStateChange}
-            onNavigateTab={tab => setActiveTab(tab)}
+            onNavigateTab={(tab, subFocusView) => {
+              setActiveTab(tab);
+              if (tab === 'FOCUS' && subFocusView) {
+                setFocusView(subFocusView);
+              }
+            }}
             onMembershipChange={handleRefreshUser}
             onMusicRequest={(query, autoPlay) => {
               pauseBgmForCustomSong();
@@ -2331,6 +2386,7 @@ export const App: React.FC = () => {
           <div className="max-w-3xl mx-auto">
             <QuestModal
               isEmbeddedTab={true}
+              petExp={pet?.exp}
               onPetUpdate={(updatedPet) => setPet(updatedPet)}
               onNavigateToAction={(actionType) => {
                 if (actionType === 'POMODORO') {
@@ -2356,7 +2412,7 @@ export const App: React.FC = () => {
         )}
 
         {/* TAB: STANDALONE PERSONAL PROFILE PAGE (Giống Trang Khu Vườn & Trang Chat với Pet) */}
-        {user && activeTab === 'PROFILE' && (
+        {user && !canManageSystem && activeTab === 'PROFILE' && (
           <div className="max-w-6xl mx-auto space-y-5 animate-in fade-in">
             {/* Top Page Header Banner matching SharedGarden & AICompanionChat */}
             <div className="bg-[#fffcf7] border-2 border-slate-900 rounded-2xl shadow-[3px_3px_0px_#0f172a] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2424,7 +2480,12 @@ export const App: React.FC = () => {
         )}
 
         {/* TAB 7: ADMIN CONSOLE */}
-        {user && canManageSystem && activeTab === 'ADMIN' && <AdminConsole />}
+        {user && canManageSystem && activeTab === 'ADMIN' && (
+          <AdminConsole
+            activeSection={adminSection}
+            onChangeSection={setAdminSection}
+          />
+        )}
 
         {isPetSelectorOpen && pet && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -2556,6 +2617,21 @@ export const App: React.FC = () => {
             handleInteraction(state, message);
           }}
           onOpenQuests={() => setActiveTab('QUESTS')}
+          onNavigateTab={(tab, subFocusView) => {
+            setActiveTab(tab);
+            if (tab === 'FOCUS' && subFocusView) {
+              setFocusView(subFocusView);
+            }
+          }}
+          onOpenModal={modal => {
+            if (modal === 'FRIENDS') setIsFriendsOpen(true);
+            if (modal === 'GUIDE') setIsGuideModalOpen(true);
+            if (modal === 'BREATHING') setIsBreathingModalOpen(true);
+            if (modal === 'PET_SELECTOR') {
+              void refreshPetTypesAndOwned();
+              setIsPetSelectorOpen(true);
+            }
+          }}
           speechBubble={speechBubble}
         />
       )}
@@ -2700,8 +2776,8 @@ export const App: React.FC = () => {
         durationMinutes={breathingDuration}
       />
 
-      {/* Profile & Account Settings Modal */}
-      {isProfileOpen && user && (
+      {/* Profile & Account Settings Modal (USER only) */}
+      {isProfileOpen && user && !canManageSystem && (
         <ProfileModal
           isOpen={isProfileOpen}
           onClose={() => setIsProfileOpen(false)}
@@ -2733,7 +2809,21 @@ export const App: React.FC = () => {
             <div className="flex items-center gap-4 text-[11.5px] font-bold text-slate-700">
               <a href="#rules" onClick={(e) => { e.preventDefault(); setIsGuideModalOpen(true); }} className="hover:text-amber-600 transition">Hướng dẫn sử dụng</a>
               <span className="text-slate-300">|</span>
-              <a href="#community" onClick={(e) => { e.preventDefault(); setActiveTab('GARDEN'); }} className="hover:text-amber-600 transition">Phòng chung</a>
+              <a
+                href="#community"
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (canManageSystem) {
+                    setActiveTab('ADMIN');
+                    setAdminSection('SYSTEM');
+                  } else {
+                    setActiveTab('GARDEN');
+                  }
+                }}
+                className="hover:text-amber-600 transition"
+              >
+                {canManageSystem ? 'Tổng quan quản trị' : 'Phòng chung'}
+              </a>
             </div>
           </div>
         </footer>

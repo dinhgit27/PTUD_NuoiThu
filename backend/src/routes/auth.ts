@@ -6,7 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
 import { createHash, randomBytes, randomInt } from 'crypto';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { getJwtSecret } from '../utils/jwt';
 import { verifyTotp } from '../utils/totp';
@@ -28,7 +28,6 @@ function formatPreference(pref: any) {
 }
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const smtpPort = Number(process.env.SMTP_PORT) || 465;
 const transporter = nodemailer.createTransport({
@@ -841,7 +840,45 @@ router.patch('/profile', requireAuth, async (req: AuthRequest, res: Response) =>
           emotionScanInterval:
             incomingAddr.emotionScanInterval !== undefined
               ? Math.min(600, Math.max(10, Math.round(Number(incomingAddr.emotionScanInterval) || 30)))
-              : prevAddr.emotionScanInterval ?? 30
+              : prevAddr.emotionScanInterval ?? 30,
+          voiceNavEnabled:
+            incomingAddr.voiceNavEnabled !== undefined
+              ? Boolean(incomingAddr.voiceNavEnabled)
+              : prevAddr.voiceNavEnabled ?? true,
+          voiceScheduleEnabled:
+            incomingAddr.voiceScheduleEnabled !== undefined
+              ? Boolean(incomingAddr.voiceScheduleEnabled)
+              : prevAddr.voiceScheduleEnabled ?? true,
+          voiceDefaultPomodoroMinutes:
+            incomingAddr.voiceDefaultPomodoroMinutes !== undefined
+              ? Math.min(180, Math.max(5, Math.round(Number(incomingAddr.voiceDefaultPomodoroMinutes) || 25)))
+              : prevAddr.voiceDefaultPomodoroMinutes ?? 25,
+          voiceAutoCountdownOnSchedule:
+            incomingAddr.voiceAutoCountdownOnSchedule !== undefined
+              ? Boolean(incomingAddr.voiceAutoCountdownOnSchedule)
+              : prevAddr.voiceAutoCountdownOnSchedule ?? true,
+          voiceMusicEnabled:
+            incomingAddr.voiceMusicEnabled !== undefined
+              ? Boolean(incomingAddr.voiceMusicEnabled)
+              : prevAddr.voiceMusicEnabled ?? true,
+          voiceDefaultMusicMode:
+            incomingAddr.voiceDefaultMusicMode === 'FAVORITES' ||
+            incomingAddr.voiceDefaultMusicMode === 'WEB_BGM' ||
+            incomingAddr.voiceDefaultMusicMode === 'LOFI_YOUTUBE'
+              ? incomingAddr.voiceDefaultMusicMode
+              : prevAddr.voiceDefaultMusicMode ?? 'LOFI_YOUTUBE',
+          voiceCustomSongAutoPlay:
+            incomingAddr.voiceCustomSongAutoPlay !== undefined
+              ? Boolean(incomingAddr.voiceCustomSongAutoPlay)
+              : prevAddr.voiceCustomSongAutoPlay ?? true,
+          voiceFavMusicGenre:
+            incomingAddr.voiceFavMusicGenre !== undefined
+              ? sanitizeAddressingTerm(incomingAddr.voiceFavMusicGenre, 'Lo-fi Hip Hop', 40)
+              : sanitizeAddressingTerm(prevAddr.voiceFavMusicGenre, 'Lo-fi Hip Hop', 40),
+          voicePetActionEnabled:
+            incomingAddr.voicePetActionEnabled !== undefined
+              ? Boolean(incomingAddr.voicePetActionEnabled)
+              : prevAddr.voicePetActionEnabled ?? true
         };
         prefData.settings = JSON.stringify(existingSettings);
       }

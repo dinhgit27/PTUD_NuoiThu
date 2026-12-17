@@ -131,13 +131,13 @@ export const AdminAccessManagement: React.FC = () => {
 
   return (
     <section className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-slate-900 bg-[#fffcf7] px-5 py-4 shadow-[3px_3px_0px_#0f172a]">
         <div>
-          <h2 className="font-pixel text-lg text-slate-900">Quản lý người dùng</h2>
-          <p className="mt-1 text-sm text-gray-600">Tìm tài khoản, quản lý quyền và trạng thái truy cập, xem lịch sử vi phạm.</p>
+          <h2 className="text-base font-black tracking-tight text-slate-900">Quản lý người dùng & quyền truy cập</h2>
+          <p className="mt-0.5 text-xs text-slate-500">Tìm tài khoản, quản lý quyền và trạng thái truy cập, xem lịch sử vi phạm.</p>
         </div>
-        <div className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-gray-600">
-          <Users size={15} className="mr-1 inline" /> {total} tài khoản
+        <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-slate-900 bg-amber-300 px-3 py-1.5 text-xs font-black text-slate-950 shadow-[2px_2px_0px_#0f172a]">
+          <Users size={15} /> {total} tài khoản
         </div>
       </header>
 
@@ -147,7 +147,7 @@ export const AdminAccessManagement: React.FC = () => {
         </div>
       )}
 
-      <div className="grid gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm md:grid-cols-[minmax(220px,1fr)_170px_170px]">
+      <div className="grid gap-3 rounded-2xl border-2 border-slate-900 bg-[#fffcf7] p-4 shadow-[3px_3px_0px_#0f172a] md:grid-cols-[minmax(220px,1fr)_170px_170px]">
         <label className="relative block">
           <span className="sr-only">Tìm theo tên hoặc email</span>
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -178,10 +178,10 @@ export const AdminAccessManagement: React.FC = () => {
         </label>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+      <div className="overflow-hidden rounded-2xl border-2 border-slate-900 bg-[#fffcf7] shadow-[3px_3px_0px_#0f172a]">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[850px] border-collapse text-left text-sm">
-            <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
+          <table className="w-full min-w-[780px] border-collapse text-left text-sm">
+            <thead className="border-b-2 border-slate-900 bg-[#f9f3ea] text-xs uppercase tracking-wide text-slate-600">
               <tr>
                 <th className="px-4 py-3 font-bold">Tài khoản</th>
                 <th className="px-4 py-3 font-bold">Ngày tạo</th>

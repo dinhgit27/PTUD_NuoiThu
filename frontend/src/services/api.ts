@@ -52,29 +52,73 @@ export const api = {
     return apiClient.get('/departments/public', { params });
   },
   createDepartment: (
-    nameOrData: string | { name: string; roomType?: 'RELAX' | 'FOCUS'; themeId?: string; isPersonal?: boolean },
+    nameOrData:
+      | string
+      | {
+          name: string;
+          roomType?: string;
+          themeId?: string;
+          password?: string;
+          isPersonal?: boolean;
+          confirmDissolveCurrent?: boolean;
+        },
     themeId?: string,
-    isPersonal?: boolean
+    isPersonal?: boolean,
+    password?: string,
+    confirmDissolveCurrent?: boolean
   ) => {
     if (typeof nameOrData === 'string') {
       return apiClient.post('/departments', {
         name: nameOrData,
         themeId: themeId || 'WORK',
         roomType: themeId || 'WORK',
-        isPersonal: Boolean(isPersonal)
+        password: password || undefined,
+        isPersonal: Boolean(isPersonal ?? true),
+        confirmDissolveCurrent: Boolean(confirmDissolveCurrent)
       });
     }
     return apiClient.post('/departments', nameOrData);
   },
-  joinDepartment: (inviteCode?: string, deptId?: string) =>
-    apiClient.post('/departments/join', { inviteCode, deptId }),
+  joinDepartment: (
+    inviteCode?: string,
+    deptId?: string,
+    options?: { password?: string; confirmDissolveOwned?: boolean }
+  ) =>
+    apiClient.post('/departments/join', {
+      inviteCode,
+      deptId,
+      password: options?.password,
+      confirmDissolveOwned: options?.confirmDissolveOwned
+    }),
+  visitDepartment: (data: { deptId?: string; inviteCode?: string; password?: string }) =>
+    apiClient.post('/departments/visit', data),
+  unvisitDepartment: (deptId: string) => apiClient.post('/departments/unvisit', { deptId }),
   joinHotDepartment: (theme: string, query?: string) =>
     apiClient.post('/departments/join-hot', { theme, query }),
   likeDepartment: (deptId?: string) => apiClient.post('/departments/like', { deptId }),
-  leaveDepartment: () => apiClient.post('/departments/leave'),
-  getDepartmentMembers: () => apiClient.get('/departments/members'),
-  getDepartmentMessages: () => apiClient.get('/departments/messages'),
-  sendDepartmentMessage: (content: string) => apiClient.post('/departments/messages', { content }),
+  leaveDepartment: (options?: { deptId?: string; confirmDissolve?: boolean }) =>
+    apiClient.post('/departments/leave', options || {}),
+  assignRoomRole: (deptId: string, targetUserId: string, role: 'DEPUTY' | 'MEMBER') =>
+    apiClient.post(`/departments/${deptId}/role`, { targetUserId, role }),
+  kickRoomMember: (deptId: string, targetUserId: string) =>
+    apiClient.post(`/departments/${deptId}/kick`, { targetUserId }),
+  updateRoomSettings: (
+    deptId: string,
+    data: {
+      name?: string;
+      themeId?: string;
+      password?: string | null;
+      removePassword?: boolean;
+      treeEnabled?: boolean;
+      treeTypeId?: string | null;
+    }
+  ) => apiClient.patch(`/departments/${deptId}/settings`, data),
+  getDepartmentMembers: (deptId?: string) =>
+    apiClient.get('/departments/members', { params: deptId ? { deptId } : undefined }),
+  getDepartmentMessages: (deptId?: string) =>
+    apiClient.get('/departments/messages', { params: deptId ? { deptId } : undefined }),
+  sendDepartmentMessage: (content: string, deptId?: string) =>
+    apiClient.post('/departments/messages', { content, deptId }),
 
   // --- Friends & Direct Messaging ---
   getFriends: () => apiClient.get('/friends'),
@@ -125,12 +169,19 @@ export const api = {
   getLeaderboard: () => apiClient.get('/pet/leaderboard'),
 
   // --- Garden ---
-  getGarden: () => apiClient.get('/garden'),
+  getGarden: (deptId?: string) => apiClient.get('/garden', { params: deptId ? { deptId } : undefined }),
   getGardenBackgrounds: () => apiClient.get('/garden/backgrounds'),
-  setGardenBackground: (backgroundId: string) => apiClient.post('/garden/background', { backgroundId }),
-  waterGarden: () => apiClient.post('/garden/water'),
-  sendGardenHearts: () => apiClient.post('/garden/heart'),
-  sendGift: (data: { receiverId: string; itemId: string; message?: string }) => apiClient.post('/garden/gift', data),
+  setGardenBackground: (backgroundId: string, deptId?: string) =>
+    apiClient.post('/garden/background', { backgroundId, deptId }),
+  waterGarden: (deptId?: string) => apiClient.post('/garden/water', { deptId }),
+  sendGardenHearts: (deptId?: string) => apiClient.post('/garden/heart', { deptId }),
+  hangGardenOrnament: (data: { style: string; slot: number; wish: string; deptId?: string }) =>
+    apiClient.post('/garden/ornaments', data),
+  removeGardenOrnament: (ornamentId: string) => apiClient.delete(`/garden/ornaments/${ornamentId}`),
+  blessGardenOrnament: (ornamentId: string, deptId?: string) =>
+    apiClient.post(`/garden/ornaments/${ornamentId}/bless`, { deptId }),
+  sendGift: (data: { receiverId: string; itemId: string; message?: string; deptId?: string }) =>
+    apiClient.post('/garden/gift', data),
 
   // --- Shop ---
   getShop: () => apiClient.get('/shop'),
@@ -154,6 +205,8 @@ export const api = {
 
   // --- Quests ---
   getQuests: () => apiClient.get('/quests'),
+  getQuestMilestones: () => apiClient.get('/quests/milestones'),
+  claimQuestMilestone: (tier: number) => apiClient.post(`/quests/milestones/${tier}/claim`),
   claimQuest: (id: string) => apiClient.post(`/quests/${id}/claim`),
   recordQuestAction: (actionType: string, count: number = 1) => apiClient.post('/quests/action', { actionType, count }),
 
@@ -201,6 +254,7 @@ export const api = {
   recommendBackground: (id: string, isRecommended: boolean) => apiClient.patch(`/admin/backgrounds/${id}/recommend`, { isRecommended }),
   getSystemStats: () => apiClient.get('/admin/stats'),
   getAdminAnalytics: () => apiClient.get('/admin/analytics'),
+  getAdminOverview: () => apiClient.get('/admin/overview'),
   runLoadTest1000: () => apiClient.post('/admin/load-test-1000'),
   getAdminUsers: (params: { page?: number; pageSize?: number; search?: string; role?: string; status?: string } = {}) =>
     apiClient.get('/admin/users', { params }),
@@ -272,4 +326,25 @@ export const api = {
   }) => apiClient.put(`/admin/quests/${id}`, data),
   toggleAdminQuest: (id: string) => apiClient.patch(`/admin/quests/${id}/toggle`),
   deleteAdminQuest: (id: string) => apiClient.delete(`/admin/quests/${id}`),
+
+  // --- Admin Garden Trees & Ornaments ---
+  getAdminGardenTrees: () => apiClient.get('/admin/garden-trees'),
+  toggleAdminGardenTreeFeature: (enabled: boolean) =>
+    apiClient.patch('/admin/garden-trees/toggle', { enabled }),
+  createAdminTreeType: (formData: FormData) =>
+    apiClient.post('/admin/garden-trees/types', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    }),
+  updateAdminTreeType: (
+    id: string,
+    data: { isActive?: boolean; isDefault?: boolean; name?: string; description?: string }
+  ) => apiClient.patch(`/admin/garden-trees/types/${id}`, data),
+  deleteAdminTreeType: (id: string) => apiClient.delete(`/admin/garden-trees/types/${id}`),
+  createAdminOrnament: (formData: FormData) =>
+    apiClient.post('/admin/garden-trees/ornaments', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    }),
+  updateAdminOrnament: (id: string, data: { isActive?: boolean; label?: string }) =>
+    apiClient.patch(`/admin/garden-trees/ornaments/${id}`, data),
+  deleteAdminOrnament: (id: string) => apiClient.delete(`/admin/garden-trees/ornaments/${id}`),
 };

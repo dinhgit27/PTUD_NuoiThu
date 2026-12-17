@@ -1,11 +1,10 @@
 import { Router, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { io } from '../server';
 import { QuestService } from '../services/questService';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 /**
  * GET /api/friends

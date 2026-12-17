@@ -46,6 +46,22 @@ interface DesktopOverlayProps {
   onPetInteraction?: (state: AnimationState, message: string) => void;
   onPanelVisibilityChange?: (panel: 'menu' | 'chat' | 'pomodoro' | 'music' | 'voice' | null) => void;
   onOpenQuests?: () => void;
+  onNavigateTab?: (
+    tab:
+      | 'PET'
+      | 'SHOP'
+      | 'GARDEN'
+      | 'FOCUS'
+      | 'AI_CHAT'
+      | 'MUSIC'
+      | 'LEADERBOARD'
+      | 'QUESTS'
+      | 'PROFILE'
+      | 'SETTINGS'
+      | 'ADMIN',
+    subFocusView?: 'CALENDAR' | 'TIMER'
+  ) => void;
+  onOpenModal?: (modal: 'FRIENDS' | 'GUIDE' | 'BREATHING' | 'PET_SELECTOR') => void;
   speechBubble?: string | null;
   isDesktopWindow?: boolean;
   petSide?: 'left' | 'right';
@@ -69,6 +85,8 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
   onPetInteraction,
   onPanelVisibilityChange,
   onOpenQuests,
+  onNavigateTab,
+  onOpenModal,
   speechBubble,
   isDesktopWindow = false,
   petSide = 'right',
@@ -1038,13 +1056,6 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
                 <span>🍖 {Math.round(pet.hunger)}%</span>
                 <span>•</span>
                 <span>❤️ {Math.round(pet.happiness)}%</span>
-                <span>•</span>
-                <span
-                  className={`truncate ${lastMood ? 'text-teal-300 font-bold' : 'text-slate-400 font-normal'}`}
-                  title={lastMood ? `Cảm xúc AI: ${lastMood.emoji} ${lastMood.labelVi} (${lastMood.confidence}%)` : 'Chưa có dữ liệu cảm xúc'}
-                >
-                  {lastMood ? `${lastMood.emoji} ${lastMood.labelVi}` : '🎭 Chưa quét'}
-                </span>
               </div>
             </div>
           </div>
@@ -1351,6 +1362,21 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
                     onPetStateChange={onPetStateChange}
                     compact
                     onMusicRequest={openMusicFromChat}
+                    onNavigateTab={(tab, subFocusView) => {
+                      if (onNavigateTab) {
+                        onNavigateTab(tab, subFocusView);
+                      } else {
+                        const target =
+                          tab === 'FOCUS' && subFocusView === 'CALENDAR'
+                            ? 'FOCUS_CALENDAR'
+                            : tab === 'FOCUS' && subFocusView === 'TIMER'
+                            ? 'FOCUS_TIMER'
+                            : tab;
+                        window.officePet?.performPetAction('navigateTab', target);
+                        window.officePet?.showDashboard();
+                      }
+                      setPanel(null);
+                    }}
                     onStartPomodoro={minutes => {
                       setPanel('pomodoro');
                       onPetInteraction?.('TYPING', `⏱️ Bắt đầu hẹn giờ tập trung ${minutes} phút!`);
@@ -1378,20 +1404,54 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
                   onLevelUp={handleLevelUpAction}
                   onAction={interaction}
                   onSpeechBubble={text => interaction(pet.currentState, text)}
-                  onNavigate={tab => {
-                    if (tab === 'FOCUS') setPanel('pomodoro');
-                    else if (tab === 'MUSIC') setPanel('music');
-                    else if (tab === 'AI_CHAT') setPanel('chat');
-                    else {
-                      window.officePet?.performPetAction('navigateTab', tab);
-                      window.officePet?.showDashboard();
+                  onNavigate={(tab, subFocusView) => {
+                    if (tab === 'FOCUS' && subFocusView === 'CALENDAR') {
+                      if (onNavigateTab) {
+                        onNavigateTab('FOCUS', 'CALENDAR');
+                      } else {
+                        window.officePet?.performPetAction('navigateTab', 'FOCUS_CALENDAR');
+                        window.officePet?.showDashboard();
+                      }
+                      setPanel(null);
+                    } else if (tab === 'FOCUS') {
+                      if (onNavigateTab) {
+                        onNavigateTab('FOCUS', subFocusView || 'TIMER');
+                        setPanel(null);
+                      } else {
+                        setPanel('pomodoro');
+                      }
+                    } else if (tab === 'MUSIC') {
+                      if (onNavigateTab) {
+                        onNavigateTab('MUSIC');
+                        setPanel(null);
+                      } else {
+                        setPanel('music');
+                      }
+                    } else if (tab === 'AI_CHAT') {
+                      if (onNavigateTab) {
+                        onNavigateTab('AI_CHAT');
+                        setPanel(null);
+                      } else {
+                        setPanel('chat');
+                      }
+                    } else {
+                      if (onNavigateTab) {
+                        onNavigateTab(tab, subFocusView);
+                      } else {
+                        window.officePet?.performPetAction('navigateTab', tab);
+                        window.officePet?.showDashboard();
+                      }
                       if (tab === 'QUESTS') onOpenQuests?.();
                       setPanel(null);
                     }
                   }}
                   onOpenModal={modal => {
-                    window.officePet?.performPetAction('openModal', modal);
-                    window.officePet?.showDashboard();
+                    if (onOpenModal) {
+                      onOpenModal(modal);
+                    } else {
+                      window.officePet?.performPetAction('openModal', modal);
+                      window.officePet?.showDashboard();
+                    }
                     setPanel(null);
                   }}
                   onPlayMusic={openMusicFromChat}
@@ -1530,14 +1590,24 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
               onLevelUp={handleLevelUpAction}
               onAction={interaction}
               onSpeechBubble={text => interaction(pet.currentState, text)}
-              onNavigate={tab => {
-                if (tab === 'FOCUS') setPanel('pomodoro');
-                else if (tab === 'MUSIC') setPanel('music');
-                else if (tab === 'AI_CHAT') setPanel('chat');
-                else {
+              onNavigate={(tab, subFocusView) => {
+                if (onNavigateTab) {
+                  onNavigateTab(tab, subFocusView);
+                  setPanel(null);
+                } else if (tab === 'FOCUS' && subFocusView !== 'CALENDAR') {
+                  setPanel('pomodoro');
+                } else if (tab === 'MUSIC') {
+                  setPanel('music');
+                } else if (tab === 'AI_CHAT') {
+                  setPanel('chat');
+                } else {
                   if (tab === 'QUESTS') onOpenQuests?.();
                   setPanel(null);
                 }
+              }}
+              onOpenModal={modal => {
+                onOpenModal?.(modal);
+                setPanel(null);
               }}
               onPlayMusic={openMusicFromChat}
               onStopMusic={handleStopMusic}
@@ -1581,6 +1651,10 @@ export const DesktopOverlay: React.FC<DesktopOverlayProps> = ({
               onPetStateChange={onPetStateChange}
               compact
               onMusicRequest={openMusicFromChat}
+              onNavigateTab={(tab, subFocusView) => {
+                onNavigateTab?.(tab, subFocusView);
+                setPanel(null);
+              }}
             />
           </div>
         )}

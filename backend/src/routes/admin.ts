@@ -3,13 +3,15 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { requireAdmin, AuthRequest } from '../middleware/auth';
+import { io } from '../server';
+import { ensureGardenOrnamentsTable, ensureGardenTreeCatalogTables, getGardenTreeConfigSnapshot } from '../utils/gardenOrnaments';
 import { SpriteForgeService, SpriteSheetValidationError } from '../services/spriteForgeService';
 import { formatItem, safeJsonParse } from '../utils/jsonHelper';
 
 const router = Router();
-const prisma = new PrismaClient();
 const shopItemTypes = ['FOOD', 'SKIN', 'HAT', 'ACCESSORY', 'BADGE', 'THEME'];
 const itemRarities = ['COMMON', 'RARE', 'EPIC', 'LEGENDARY'];
 const itemEquipSlots = ['AUTO', 'HEAD', 'BODY', 'HAND', 'FEET', 'AURA'];
@@ -70,7 +72,7 @@ const upload = multer({
   storage,
   limits: { fileSize: 25 * 1024 * 1024 }, // 25MB limit
   fileFilter: (_req, file, cb) => {
-    const allowed = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+    const allowed = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'];
     const ext = path.extname(file.originalname).toLowerCase();
     if (allowed.includes(ext)) {
       cb(null, true);
@@ -1532,6 +1534,170 @@ router.get('/stats', requireAdmin, async (_req, res: Response) => {
   }
 });
 
+type CpuSnapshot = { idle: number; total: number };
+
+function readCpuSnapshot(): CpuSnapshot {
+  let idle = 0;
+  let total = 0;
+  for (const cpu of os.cpus()) {
+    idle += cpu.times.idle;
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
+  }
+  return { idle, total };
+}
+
+let prevCpuSnapshot = readCpuSnapshot();
+let latestCpuPercent = 0;
+
+function sampleSystemCpuPercent(): number {
+  const next = readCpuSnapshot();
+  const idleDelta = next.idle - prevCpuSnapshot.idle;
+  const totalDelta = next.total - prevCpuSnapshot.total;
+  if (totalDelta > 0) {
+    latestCpuPercent = Math.max(
+      0,
+      Math.min(100, Math.round(((totalDelta - idleDelta) / totalDelta) * 100))
+    );
+    prevCpuSnapshot = next;
+  }
+  return latestCpuPercent;
+}
+
+const cpuSamplerTimer = setInterval(() => {
+  sampleSystemCpuPercent();
+}, 2000);
+cpuSamplerTimer.unref();
+
+/**
+ * Live Overview: số liệu thời gian thực cho trang Tổng quan của Admin
+ */
+router.get('/overview', requireAdmin, async (_req, res: Response) => {
+  const startedAt = performance.now();
+  try {
+    await ensureGardenOrnamentsTable();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const [
+      totalUsers,
+      activeUsers,
+      lockedUsers,
+      adminUsers,
+      totalPets,
+      totalPetTypes,
+      totalDepartments,
+      totalWorkSessions,
+      sessionsToday,
+      completedSessionsToday,
+      newUsersToday,
+      ornaments,
+      activeQuests,
+      shopItems,
+      backgrounds,
+      recentUsers,
+      recentLogs,
+      topRooms,
+      ornamentCountsByDept
+    ] = await Promise.all([
+      prisma.user.count(),
+      prisma.user.count({ where: { status: 'ACTIVE' } }),
+      prisma.user.count({ where: { status: 'LOCKED' } }),
+      prisma.user.count({ where: { role: 'ADMIN' } }),
+      prisma.userPet.count(),
+      prisma.petType.count(),
+      prisma.department.count(),
+      prisma.workSession.count(),
+      prisma.workSession.count({ where: { startTime: { gte: startOfToday } } }),
+      prisma.workSession.count({ where: { startTime: { gte: startOfToday }, isCompleted: true } }),
+      prisma.user.count({ where: { createdAt: { gte: startOfToday } } }),
+      prisma.gardenTreeOrnament.count(),
+      prisma.quest.count({ where: { isActive: true } }),
+      prisma.item.count({ where: { isAvailable: true } }),
+      prisma.gardenBackground.count({ where: { isActive: true } }),
+      prisma.user.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+        select: { id: true, fullName: true, email: true, role: true, status: true, createdAt: true }
+      }),
+      prisma.auditLog.findMany({
+        orderBy: { performedAt: 'desc' },
+        take: 8,
+        include: { admin: { select: { fullName: true } } }
+      }),
+      prisma.department.findMany({
+        orderBy: [{ gardenLevel: 'desc' }, { gardenExp: 'desc' }],
+        take: 5,
+        select: { id: true, name: true, gardenLevel: true, gardenExp: true, _count: { select: { users: true } } }
+      }),
+      prisma.gardenTreeOrnament.groupBy({
+        by: ['deptId'],
+        _count: { id: true }
+      })
+    ]);
+
+    const ornamentsMap = new Map(ornamentCountsByDept.map(row => [row.deptId, row._count.id]));
+    const memTotal = os.totalmem();
+    const memUsed = memTotal - os.freemem();
+    const cores = Math.max(1, os.cpus().length);
+    const mem = process.memoryUsage();
+    const cpuLoadPercent = sampleSystemCpuPercent();
+    const apiLatencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+
+    res.json({
+      serverTime: new Date().toISOString(),
+      apiLatencyMs,
+      onlineConnections: io.engine.clientsCount,
+      counts: {
+        totalUsers,
+        activeUsers,
+        lockedUsers,
+        adminUsers,
+        totalPets,
+        totalPetTypes,
+        totalDepartments,
+        totalWorkSessions,
+        sessionsToday,
+        completedSessionsToday,
+        newUsersToday,
+        ornaments,
+        activeQuests,
+        shopItems,
+        backgrounds
+      },
+      system: {
+        platform: os.platform(),
+        cpuModel: os.cpus()[0]?.model,
+        cpuCores: cores,
+        cpuLoadPercent,
+        memoryTotalMB: Math.round(memTotal / (1024 * 1024)),
+        memoryUsedMB: Math.round(memUsed / (1024 * 1024)),
+        memoryUsagePercent: Math.round((memUsed / memTotal) * 100),
+        processRssMB: Math.round(mem.rss / (1024 * 1024)),
+        processHeapMB: Math.round(mem.heapUsed / (1024 * 1024)),
+        osUptimeSeconds: Math.round(os.uptime()),
+        processUptimeSeconds: Math.round(process.uptime())
+      },
+      recentUsers,
+      recentLogs: recentLogs.map(log => ({
+        id: log.id,
+        action: log.action,
+        targetEntity: log.targetEntity,
+        adminName: log.admin?.fullName ?? 'Hệ thống',
+        performedAt: log.performedAt
+      })),
+      topRooms: topRooms.map(r => ({
+        id: r.id,
+        name: r.name,
+        gardenLevel: r.gardenLevel,
+        gardenExp: r.gardenExp,
+        members: r._count.users,
+        ornaments: ornamentsMap.get(r.id) ?? 0
+      }))
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: 'Lỗi tải số liệu tổng quan.', details: error.message });
+  }
+});
+
 /**
  * User Accounts Management (US-A03)
  */
@@ -1968,6 +2134,275 @@ router.delete('/quests/:id', requireAdmin, async (req: AuthRequest, res: Respons
   } catch (error: any) {
     console.error('Admin delete quest error:', error);
     res.status(500).json({ error: 'Không thể xóa nhiệm vụ.', details: error.message });
+  }
+});
+
+// =========================================================================
+// QUẢN LÝ CÂY CHUNG & ĐỒ TREO TRONG KHU VƯỜN (ADMIN)
+// =========================================================================
+const isAdminSqlServer = () => !(process.env.DATABASE_URL || '').toLowerCase().startsWith('file:');
+
+function sanitizeSlugId(raw: string, prefix: string): string {
+  const slug = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  return `${slug || prefix}_${Date.now().toString(36)}`;
+}
+
+router.get('/garden-trees', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const snapshot = await getGardenTreeConfigSnapshot();
+    res.json(snapshot);
+  } catch (error: any) {
+    console.error('Admin get garden trees error:', error);
+    res.status(500).json({ error: 'Không thể tải cấu hình Cây Chung & Đồ Treo.', details: error.message });
+  }
+});
+
+router.patch('/garden-trees/toggle', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const enabled = Boolean(req.body.enabled);
+    const val = enabled ? 1 : 0;
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(`UPDATE garden_tree_settings SET is_enabled = @P1 WHERE id = 'default'`, val);
+    } else {
+      await prisma.$executeRawUnsafe(`UPDATE garden_tree_settings SET is_enabled = ? WHERE id = 'default'`, val);
+    }
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try {
+      io.emit('garden_tree_config_updated', snapshot);
+    } catch {}
+    res.json({
+      message: enabled ? 'Đã bật tính năng Cây Chung trên toàn hệ thống.' : 'Đã tạm tắt tính năng Cây Chung trên toàn hệ thống.',
+      ...snapshot
+    });
+  } catch (error: any) {
+    console.error('Admin toggle garden trees error:', error);
+    res.status(500).json({ error: 'Không thể bật/tắt tính năng Cây Chung.', details: error.message });
+  }
+});
+
+router.post('/garden-trees/types', requireAdmin, upload.single('file'), async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const description = typeof req.body.description === 'string' ? req.body.description.trim() : '';
+    const urlInput = typeof req.body.spriteSheetUrl === 'string' ? req.body.spriteSheetUrl.trim() : '';
+    let spriteSheetUrl = req.file ? `/uploads/${req.file.filename}` : urlInput;
+    if (req.file && req.body.removeBg !== 'false') {
+      const cleanedPath = await SpriteForgeService.removeImageBackground(req.file.path, true);
+      spriteSheetUrl = `/uploads/${path.basename(cleanedPath)}`;
+    }
+    const columns = Math.max(1, Math.min(20, Number(req.body.columns) || 4));
+    const rows = Math.max(1, Math.min(20, Number(req.body.rows) || 4));
+    const fps = Math.max(1, Math.min(30, Number(req.body.fps) || 8));
+    const slotCount = Math.max(4, Math.min(20, Number(req.body.slotCount) || 20));
+    const isActive = req.body.isActive === 'false' || req.body.isActive === false ? 0 : 1;
+
+    if (!name || name.length > 100) {
+      return res.status(400).json({ error: 'Tên loại cây không hợp lệ (1–100 ký tự).' });
+    }
+    if (!spriteSheetUrl) {
+      return res.status(400).json({ error: 'Vui lòng tải ảnh lên hoặc nhập đường dẫn ảnh loại cây.' });
+    }
+
+    const id = sanitizeSlugId(name, 'tree');
+    const now = Date.now();
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO garden_tree_types (id, name, description, sprite_sheet_url, columns, rows, fps, slot_count, is_active, is_default, created_at)
+         VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, 0, @P10)`,
+        id, name, description, spriteSheetUrl, columns, rows, fps, slotCount, isActive, now
+      );
+    } else {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO garden_tree_types (id, name, description, sprite_sheet_url, columns, rows, fps, slot_count, is_active, is_default, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        id, name, description, spriteSheetUrl, columns, rows, fps, slotCount, isActive, now
+      );
+    }
+
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try { io.emit('garden_tree_config_updated', snapshot); } catch {}
+    res.status(201).json({ message: `Đã thêm loại cây "${name}"!`, ...snapshot });
+  } catch (error: any) {
+    console.error('Admin create tree type error:', error);
+    res.status(500).json({ error: 'Không thể thêm loại cây mới.', details: error.message });
+  }
+});
+
+router.patch('/garden-trees/types/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const id = req.params.id;
+    const snapshotBefore = await getGardenTreeConfigSnapshot();
+    const target = snapshotBefore.treeTypes.find(t => t.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Không tìm thấy loại cây này.' });
+    }
+
+    const nextActive = typeof req.body.isActive === 'boolean' ? (req.body.isActive ? 1 : 0) : (target.isActive ? 1 : 0);
+    const nextName = typeof req.body.name === 'string' && req.body.name.trim() ? req.body.name.trim() : target.name;
+    const nextDesc = typeof req.body.description === 'string' ? req.body.description.trim() : target.description;
+
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE garden_tree_types SET is_active = @P1, name = @P2, description = @P3 WHERE id = @P4`,
+        nextActive, nextName, nextDesc, id
+      );
+      if (req.body.isDefault === true) {
+        await prisma.$executeRawUnsafe(`UPDATE garden_tree_settings SET default_tree_type_id = @P1 WHERE id = 'default'`, id);
+      }
+    } else {
+      await prisma.$executeRawUnsafe(
+        `UPDATE garden_tree_types SET is_active = ?, name = ?, description = ? WHERE id = ?`,
+        nextActive, nextName, nextDesc, id
+      );
+      if (req.body.isDefault === true) {
+        await prisma.$executeRawUnsafe(`UPDATE garden_tree_settings SET default_tree_type_id = ? WHERE id = 'default'`, id);
+      }
+    }
+
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try { io.emit('garden_tree_config_updated', snapshot); } catch {}
+    res.json({ message: 'Đã cập nhật loại cây!', ...snapshot });
+  } catch (error: any) {
+    console.error('Admin update tree type error:', error);
+    res.status(500).json({ error: 'Không thể cập nhật loại cây.', details: error.message });
+  }
+});
+
+router.delete('/garden-trees/types/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const id = req.params.id;
+    const snapshotBefore = await getGardenTreeConfigSnapshot();
+    const target = snapshotBefore.treeTypes.find(t => t.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Không tìm thấy loại cây này.' });
+    }
+    if (target.isDefault) {
+      return res.status(400).json({ error: 'Không thể xóa loại cây mặc định hệ thống (chỉ có thể tắt hiển thị).' });
+    }
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(`DELETE FROM garden_tree_types WHERE id = @P1`, id);
+    } else {
+      await prisma.$executeRawUnsafe(`DELETE FROM garden_tree_types WHERE id = ?`, id);
+    }
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try { io.emit('garden_tree_config_updated', snapshot); } catch {}
+    res.json({ message: 'Đã xóa loại cây!', ...snapshot });
+  } catch (error: any) {
+    console.error('Admin delete tree type error:', error);
+    res.status(500).json({ error: 'Không thể xóa loại cây.', details: error.message });
+  }
+});
+
+router.post('/garden-trees/ornaments', requireAdmin, upload.single('file'), async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const label = typeof req.body.label === 'string' ? req.body.label.trim() : '';
+    const urlInput = typeof req.body.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    let imageUrl = req.file ? `/uploads/${req.file.filename}` : urlInput;
+    if (req.file && req.body.removeBg !== 'false' && !req.file.filename.toLowerCase().endsWith('.svg')) {
+      const cleanedPath = await SpriteForgeService.removeImageBackground(req.file.path, false);
+      imageUrl = `/uploads/${path.basename(cleanedPath)}`;
+    }
+    const isActive = req.body.isActive === 'false' || req.body.isActive === false ? 0 : 1;
+
+    if (!label || label.length > 60) {
+      return res.status(400).json({ error: 'Tên đồ treo không hợp lệ (1–60 ký tự).' });
+    }
+    if (!imageUrl) {
+      return res.status(400).json({ error: 'Vui lòng tải ảnh lên hoặc nhập đường dẫn ảnh đồ treo.' });
+    }
+
+    const id = sanitizeSlugId(label, 'orn');
+    const now = Date.now();
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO garden_ornament_catalog (id, label, image_url, is_active, is_default, created_at)
+         VALUES (@P1, @P2, @P3, @P4, 0, @P5)`,
+        id, label, imageUrl, isActive, now
+      );
+    } else {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO garden_ornament_catalog (id, label, image_url, is_active, is_default, created_at)
+         VALUES (?, ?, ?, ?, 0, ?)`,
+        id, label, imageUrl, isActive, now
+      );
+    }
+
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try { io.emit('garden_tree_config_updated', snapshot); } catch {}
+    res.status(201).json({ message: `Đã thêm đồ treo "${label}"!`, ...snapshot });
+  } catch (error: any) {
+    console.error('Admin create ornament error:', error);
+    res.status(500).json({ error: 'Không thể thêm đồ treo mới.', details: error.message });
+  }
+});
+
+router.patch('/garden-trees/ornaments/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const id = req.params.id;
+    const snapshotBefore = await getGardenTreeConfigSnapshot();
+    const target = snapshotBefore.ornaments.find(o => o.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Không tìm thấy mẫu đồ treo này.' });
+    }
+    const nextActive = typeof req.body.isActive === 'boolean' ? (req.body.isActive ? 1 : 0) : (target.isActive ? 1 : 0);
+    const nextLabel = typeof req.body.label === 'string' && req.body.label.trim() ? req.body.label.trim() : target.label;
+
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE garden_ornament_catalog SET is_active = @P1, label = @P2 WHERE id = @P3`,
+        nextActive, nextLabel, id
+      );
+    } else {
+      await prisma.$executeRawUnsafe(
+        `UPDATE garden_ornament_catalog SET is_active = ?, label = ? WHERE id = ?`,
+        nextActive, nextLabel, id
+      );
+    }
+
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try { io.emit('garden_tree_config_updated', snapshot); } catch {}
+    res.json({ message: 'Đã cập nhật mẫu đồ treo!', ...snapshot });
+  } catch (error: any) {
+    console.error('Admin update ornament error:', error);
+    res.status(500).json({ error: 'Không thể cập nhật đồ treo.', details: error.message });
+  }
+});
+
+router.delete('/garden-trees/ornaments/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureGardenTreeCatalogTables();
+    const id = req.params.id;
+    const snapshotBefore = await getGardenTreeConfigSnapshot();
+    const target = snapshotBefore.ornaments.find(o => o.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Không tìm thấy mẫu đồ treo này.' });
+    }
+    if (target.isDefault) {
+      return res.status(400).json({ error: 'Không thể xóa mẫu đồ treo mặc định (chỉ có thể tắt hiển thị).' });
+    }
+    if (isAdminSqlServer()) {
+      await prisma.$executeRawUnsafe(`DELETE FROM garden_ornament_catalog WHERE id = @P1`, id);
+    } else {
+      await prisma.$executeRawUnsafe(`DELETE FROM garden_ornament_catalog WHERE id = ?`, id);
+    }
+    const snapshot = await getGardenTreeConfigSnapshot();
+    try { io.emit('garden_tree_config_updated', snapshot); } catch {}
+    res.json({ message: 'Đã xóa đồ treo!', ...snapshot });
+  } catch (error: any) {
+    console.error('Admin delete ornament error:', error);
+    res.status(500).json({ error: 'Không thể xóa đồ treo.', details: error.message });
   }
 });
 

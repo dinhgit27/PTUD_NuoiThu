@@ -88,13 +88,13 @@
 }
 
 .pet-equipment-GLOW {
-  filter: drop-shadow(0 0 5px #ffe66d) drop-shadow(0 0 10px #ffb347);
-  animation: pet-equipment-glow 2s ease-in-out infinite;
+  filter: drop-shadow(1px 0 0 #fde047) drop-shadow(-1px 0 0 #fde047) drop-shadow(0 1px 0 #fde047) drop-shadow(0 -1px 0 #fde047);
+  animation: pet-equipment-glow 2s steps(2, end) infinite;
 }
 
 .pet-equipment-HEARTS {
-  filter: drop-shadow(0 0 4px #ff8ba7);
-  animation: pet-equipment-hearts 2.2s ease-in-out infinite;
+  filter: drop-shadow(1px 0 0 #f9a8d4) drop-shadow(-1px 0 0 #f9a8d4) drop-shadow(0 1px 0 #f9a8d4) drop-shadow(0 -1px 0 #f9a8d4);
+  animation: pet-equipment-hearts 2.2s steps(2, end) infinite;
 }
 
 @keyframes pet-equipment-bounce {
@@ -113,13 +113,72 @@
 }
 
 @keyframes pet-equipment-glow {
-  0%, 100% { filter: drop-shadow(0 0 3px #ffe66d); }
-  50% { filter: drop-shadow(0 0 8px #ffe66d) drop-shadow(0 0 14px #ffb347); }
+  0%, 100% { filter: drop-shadow(1px 0 0 #fde047) drop-shadow(-1px 0 0 #fde047) drop-shadow(0 1px 0 #fde047) drop-shadow(0 -1px 0 #fde047); }
+  50% { filter: drop-shadow(1px 0 0 #fb923c) drop-shadow(-1px 0 0 #fb923c) drop-shadow(0 1px 0 #fb923c) drop-shadow(0 -1px 0 #fb923c); }
 }
 
 @keyframes pet-equipment-hearts {
-  0%, 100% { filter: drop-shadow(0 0 3px #ff8ba7); }
-  50% { filter: drop-shadow(0 0 9px #ff4d8d) brightness(1.15); }
+  0%, 100% { filter: drop-shadow(1px 0 0 #f9a8d4) drop-shadow(-1px 0 0 #f9a8d4) drop-shadow(0 1px 0 #f9a8d4) drop-shadow(0 -1px 0 #f9a8d4); }
+  50% { filter: drop-shadow(1px 0 0 #f43f5e) drop-shadow(-1px 0 0 #f43f5e) drop-shadow(0 1px 0 #f43f5e) drop-shadow(0 -1px 0 #f43f5e); }
+}
+
+/* ===== Hiệu ứng sprite pixel-art (PixelFx.tsx) — chuyển động theo bước, đúng chất pixel ===== */
+.px-fx-rise {
+  animation: px-fx-rise 1.5s steps(8, end) infinite;
+}
+.px-fx-float-up {
+  animation: px-fx-float-up 1s steps(10, end) forwards;
+}
+.px-fx-twinkle {
+  animation: px-fx-twinkle 1.8s steps(4, end) infinite;
+}
+.px-fx-zzz {
+  animation: px-fx-zzz 2.4s steps(8, end) infinite;
+}
+.px-fx-rain-drop {
+  animation: px-fx-rain 0.9s steps(6, end) infinite;
+}
+.px-fx-pop {
+  animation: px-fx-pop 0.5s steps(5, end) both;
+}
+.px-fx-bob {
+  animation: px-fx-bob 1.2s steps(2, end) infinite;
+}
+
+@keyframes px-fx-rise {
+  0% { transform: translateY(8px); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: translateY(-14px); opacity: 0; }
+}
+@keyframes px-fx-float-up {
+  0% { transform: translate(-50%, 0); opacity: 1; }
+  100% { transform: translate(-50%, -28px); opacity: 0; }
+}
+@keyframes px-fx-twinkle {
+  0%, 100% { opacity: 0.25; transform: scale(0.7); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@keyframes px-fx-zzz {
+  0% { transform: translate(0, 4px); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(6px, -12px); opacity: 0; }
+}
+@keyframes px-fx-rain {
+  0% { transform: translateY(0); opacity: 0; }
+  20% { opacity: 1; }
+  100% { transform: translateY(36px); opacity: 0; }
+}
+@keyframes px-fx-pop {
+  0% { transform: scale(0); }
+  100% { transform: scale(1); }
+}
+@keyframes px-fx-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .px-fx-rise, .px-fx-twinkle, .px-fx-zzz, .px-fx-rain-drop, .px-fx-bob { animation: none; }
 }
 
 /* ===================================================================
@@ -251,4 +310,41 @@
   .animate-cat-idle {
     animation: none;
   }
+}
+
+/* ===== Admin theme: đồng bộ giao diện các panel quản trị với phong cách pixel của web ===== */
+.admin-theme .bg-white.rounded-2xl,
+.admin-theme section.bg-white,
+.admin-theme .bg-white.rounded-xl.shadow-sm,
+.admin-theme .bg-white.rounded-xl.shadow-xs {
+  background-color: #fffcf7;
+  border: 2px solid #0f172a;
+  box-shadow: 3px 3px 0 #0f172a;
+}
+
+.admin-theme .bg-slate-50,
+.admin-theme .bg-gray-50 {
+  background-color: #f9f3ea;
+}
+
+.admin-theme .bg-slate-100 {
+  background-color: #f4ebe0;
+}
+
+.admin-theme .text-\[\#1b365d\] {
+  color: #0f172a;
+}
+
+.admin-theme .bg-\[\#1b365d\] {
+  background-color: #2d364c;
+  color: #fcd34d;
+  border-color: #0f172a;
+}
+
+.admin-theme .bg-\[\#1b365d\]:hover {
+  background-color: #3e4a66;
+}
+
+.admin-theme thead {
+  border-bottom: 2px solid #0f172a;
 }

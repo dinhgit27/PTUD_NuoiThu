@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Sparkles, Sliders, CheckCircle, Eye, Trash2, Plus, Server, Users, RefreshCw, Upload, Image as ImageIcon, FileText, ShoppingBag, ShieldCheck, Award, X, Layers, PackagePlus } from 'lucide-react';
+import { Sparkles, Sliders, CheckCircle, Eye, Trash2, Plus, Server, Users, RefreshCw, Upload, Image as ImageIcon, FileText, ShoppingBag, ShieldCheck, Award, X, Layers, PackagePlus, TreePine } from 'lucide-react';
 import { api } from '../services/api';
 import { PetType, GardenBackground, AnimationState } from '../types';
 import { PixelPetCanvas } from './PixelPetCanvas';
@@ -10,6 +10,7 @@ import { AdminAnalytics } from './AdminAnalytics';
 import { AdminQuestManagement } from './AdminQuestManagement';
 import { AdminSkinForge } from './AdminSkinForge';
 import { AdminItemForge } from './AdminItemForge';
+import { AdminTreeManagement } from './AdminTreeManagement';
 
 function safeParseJson<T = any>(val: any, fallback: T): T {
   if (!val) return fallback;
@@ -317,8 +318,47 @@ export const ActionSlicePreview: React.FC<{
   );
 };
 
-export const AdminConsole: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'FORGE' | 'CREATE_SKIN' | 'CREATE_ITEM' | 'CONFIG' | 'BACKGROUNDS' | 'SHOP' | 'QUESTS' | 'ACCESS' | 'SYSTEM'>('SYSTEM');
+export type AdminSection =
+  | 'SYSTEM'
+  | 'ACCESS'
+  | 'QUESTS'
+  | 'FORGE'
+  | 'CREATE_SKIN'
+  | 'CREATE_ITEM'
+  | 'CONFIG'
+  | 'BACKGROUNDS'
+  | 'TREES'
+  | 'SHOP';
+
+export const ADMIN_NAV_ITEMS: ReadonlyArray<{ id: AdminSection; label: string }> = [
+  { id: 'SYSTEM', label: 'Tổng Quan' },
+  { id: 'ACCESS', label: 'Người Dùng & Quyền' },
+  { id: 'QUESTS', label: 'Thiết Lập Nhiệm Vụ' },
+  { id: 'FORGE', label: 'Tạo Thú Cưng' },
+  { id: 'CREATE_SKIN', label: 'Tạo Skin' },
+  { id: 'CREATE_ITEM', label: 'Tạo Vật Phẩm' },
+  { id: 'CONFIG', label: 'Loài Thú & Hoạt Ảnh' },
+  { id: 'BACKGROUNDS', label: 'Bối Cảnh Khu Vườn' },
+  { id: 'TREES', label: 'Cây Chung & Đồ Treo' },
+  { id: 'SHOP', label: 'Quản Lý Cửa Hàng' }
+];
+
+interface AdminConsoleProps {
+  activeSection?: AdminSection;
+  onChangeSection?: (section: AdminSection) => void;
+}
+
+export const AdminConsole: React.FC<AdminConsoleProps> = ({
+  activeSection,
+  onChangeSection
+}) => {
+  const [internalTab, setInternalTab] = useState<AdminSection>('SYSTEM');
+  const isControlled = activeSection !== undefined;
+  const activeTab = isControlled ? activeSection : internalTab;
+  const setActiveTab = (next: AdminSection) => {
+    if (onChangeSection) onChangeSection(next);
+    if (!isControlled) setInternalTab(next);
+  };
   const [forgeMode, setForgeMode] = useState<'ACTIONS' | 'IMAGE'>('ACTIONS');
   const [animationMode, setAnimationMode] = useState<11 | 17>(11);
 
@@ -375,13 +415,9 @@ export const AdminConsole: React.FC = () => {
   const [isSavingBgAnimation, setIsSavingBgAnimation] = useState(false);
   const [editBgError, setEditBgError] = useState('');
 
-  // System Stats
-  const [stats, setStats] = useState<any | null>(null);
-
   useEffect(() => {
     loadPetTypes();
     loadBackgrounds();
-    loadStats();
   }, []);
 
   useEffect(() => () => {
@@ -417,15 +453,6 @@ export const AdminConsole: React.FC = () => {
     try {
       const res = await api.getAdminBackgrounds();
       setBackgrounds(res.data);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const loadStats = async () => {
-    try {
-      const res = await api.getSystemStats();
-      setStats(res.data);
     } catch (err) {
       console.error(err);
     }
@@ -979,6 +1006,7 @@ export const AdminConsole: React.FC = () => {
     { id: 'CREATE_ITEM' as const, label: 'Tạo vật phẩm', icon: <PackagePlus size={17} /> },
     { id: 'CONFIG' as const, label: 'Loài thú & hoạt ảnh', icon: <Sliders size={17} /> },
     { id: 'BACKGROUNDS' as const, label: 'Bối cảnh khu vườn', icon: <ImageIcon size={17} /> },
+    { id: 'TREES' as const, label: 'Cây chung & đồ treo', icon: <TreePine size={17} /> },
     { id: 'SHOP' as const, label: 'Quản lý cửa hàng', icon: <ShoppingBag size={17} /> }
   ];
 
@@ -990,31 +1018,67 @@ export const AdminConsole: React.FC = () => {
     return true;
   });
 
+  const activeNavItem = navItems.find(item => item.id === activeTab) ?? navItems[0];
+
   return (
-    <div className="mx-auto max-w-[1500px]">
-      <div className="grid min-w-0 gap-5 lg:grid-cols-[230px_minmax(0,1fr)]">
-        <aside className="h-fit rounded-xl border border-gray-200 bg-white p-3 shadow-sm lg:sticky lg:top-24">
-          <div className="mb-3 border-b border-gray-100 px-3 pb-3">
-            <div className="font-pixel text-xs text-[#1b365d]">OFFICEPET</div>
-            <div className="mt-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">Admin Control Panel</div>
-          </div>
-          <nav aria-label="Điều hướng quản trị" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-1">
-            {navItems.map(item => (
+    <div className="admin-theme w-full">
+      <div className={isControlled ? 'min-w-0 space-y-5' : 'grid min-w-0 gap-5 lg:grid-cols-[230px_minmax(0,1fr)]'}>
+        {!isControlled && (
+          <aside className="h-fit rounded-2xl border-2 border-slate-900 bg-[#fffcf7] p-3 shadow-[3px_3px_0px_#0f172a] lg:sticky lg:top-2">
+            <div className="mb-3 flex items-center gap-2.5 border-b-2 border-slate-900/10 px-1.5 pb-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-2 border-slate-900 bg-amber-400 shadow-[2px_2px_0px_#0f172a]">
+                <ShieldCheck size={18} className="text-slate-950" />
+              </div>
+              <div>
+                <div className="text-sm font-black leading-tight text-slate-900">Quản trị hệ thống</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">OfficePet Admin</div>
+              </div>
+            </div>
+            <nav aria-label="Điều hướng quản trị" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-1">
+              {navItems.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  aria-current={activeTab === item.id ? 'page' : undefined}
+                  className={`flex min-h-10 items-center gap-2 rounded-xl border-2 px-3.5 py-2.5 text-left text-xs font-black transition ${
+                    activeTab === item.id
+                      ? 'border-slate-900 bg-amber-400 text-slate-950 shadow-[0_3px_0_#0f172a]'
+                      : 'border-transparent text-slate-700 hover:border-slate-900/20 hover:bg-amber-50'
+                  }`}
+                >
+                  {item.icon}<span>{item.label}</span>
+                </button>
+              ))}
+            </nav>
+          </aside>
+        )}
+        <div className="min-w-0 space-y-5">
+          {isControlled && activeTab !== 'SYSTEM' && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-slate-900 bg-[#fffcf7] px-5 py-3.5 shadow-[3px_3px_0px_#0f172a]">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-slate-900 bg-amber-400 text-slate-950 shadow-[2px_2px_0px_#0f172a]">
+                  {activeNavItem.icon}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-base font-black tracking-tight text-slate-900">{activeNavItem.label}</h2>
+                    <span className="rounded-full border border-slate-900 bg-[#2d364c] px-2 py-0.5 text-[10px] font-black text-amber-300">
+                      ADMIN
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">Không gian quản trị hệ thống OfficePet</p>
+                </div>
+              </div>
               <button
-                key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                aria-current={activeTab === item.id ? 'page' : undefined}
-                className={`flex min-h-10 items-center gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition ${
-                  activeTab === item.id ? 'bg-[#1b365d] text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
+                onClick={() => setActiveTab('SYSTEM')}
+                className="flex items-center gap-1.5 rounded-xl border-2 border-slate-900 bg-white px-3 py-1.5 text-xs font-black text-slate-800 shadow-[0_2px_0_#0f172a] transition hover:bg-amber-50 active:translate-y-[2px] active:shadow-none cursor-pointer"
               >
-                {item.icon}<span>{item.label}</span>
+                <Server size={13} /> Về Tổng quan
               </button>
-            ))}
-          </nav>
-        </aside>
-        <div className="min-w-0 space-y-6">
+            </div>
+          )}
 
       {/* Tab 1: Agent Sprite Forge Generator */}
       {activeTab === 'FORGE' && (
@@ -2422,41 +2486,11 @@ export const AdminConsole: React.FC = () => {
       {/* Tab 4: System Monitor */}
       {activeTab === 'SYSTEM' && (
         <div className="space-y-6">
-          <AdminAnalytics />
-          {stats && <section className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-6 font-sans shadow-xs">
-            <h3 className="font-bold text-sm text-[#1b365d] flex items-center gap-2">
-              <Server size={18} className="text-amber-500" /> Giám sát hiệu suất máy chủ
-            </h3>
-
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
-              <div className="font-extrabold text-2xl text-[#1b365d]">{stats.counts?.totalUsers}</div>
-              <div className="text-[11px] text-slate-500 mt-1 font-semibold">Người Dùng</div>
-            </div>
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
-              <div className="font-extrabold text-2xl text-amber-500">{stats.counts?.activePets}</div>
-              <div className="text-[11px] text-slate-500 mt-1 font-semibold">Thú Cưng Hoạt Động</div>
-            </div>
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
-              <div className="font-extrabold text-2xl text-blue-600">{stats.counts?.totalWorkSessions}</div>
-              <div className="text-[11px] text-slate-500 mt-1 font-semibold">Phiên Pomodoro</div>
-            </div>
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
-              <div className="font-extrabold text-2xl text-emerald-600">{stats.system?.memoryUsagePercent}%</div>
-              <div className="text-[11px] text-slate-500 mt-1 font-semibold">Sử Dụng RAM Máy Chủ</div>
-            </div>
-          </div>
-
-          <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl text-xs font-mono space-y-1.5 text-slate-200">
-            <div>Hệ điều hành: {stats.system?.platform}</div>
-            <div>CPU: {stats.system?.cpuModel} ({stats.system?.cpuCores} Cores)</div>
-            <div>Bộ nhớ: {stats.system?.memoryUsedMB} MB / {stats.system?.memoryTotalMB} MB</div>
-            <div>Thời gian hoạt động liên tục (Uptime): {Math.round(stats.system?.uptimeSeconds / 60)} phút</div>
-          </div>
-          </section>}
+          <AdminAnalytics onNavigateSection={setActiveTab} />
         </div>
       )}
       {activeTab === 'SHOP' && <AdminShopManagement />}
+      {activeTab === 'TREES' && <AdminTreeManagement />}
       {activeTab === 'QUESTS' && <AdminQuestManagement />}
       {activeTab === 'ACCESS' && <AdminAccessManagement />}
       {activeTab === 'CREATE_SKIN' && (

@@ -1,9 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../utils/prisma';
 import { getJwtSecret } from '../utils/jwt';
 
-const prisma = new PrismaClient();
 
 export type UserRole = 'USER' | 'ADMIN';
 

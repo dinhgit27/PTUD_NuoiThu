@@ -5,7 +5,7 @@ import cors from 'cors';
 import 'dotenv/config';
 import path from 'path';
 import fs from 'fs';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './utils/prisma';
 
 import authRouter from './routes/auth';
 import petRouter from './routes/pet';
@@ -27,7 +27,6 @@ const io = new SocketIOServer(server, {
   },
 });
 
-const prisma = new PrismaClient();
 
 // Middleware
 app.use(cors());
@@ -87,8 +86,17 @@ io.on('connection', (socket) => {
 
   // Join Department Garden Room
   socket.on('join_garden', (deptId: string) => {
-    socket.join(`garden_${deptId}`);
-    console.log(`Socket ${socket.id} joined garden_${deptId}`);
+    if (typeof deptId === 'string' && deptId.trim()) {
+      socket.join(`garden_${deptId}`);
+      console.log(`Socket ${socket.id} joined garden_${deptId}`);
+    }
+  });
+
+  // Leave Department Garden Room (when closing a visited room tab)
+  socket.on('leave_garden', (deptId: string) => {
+    if (typeof deptId === 'string' && deptId.trim()) {
+      socket.leave(`garden_${deptId}`);
+    }
   });
 
   // Broadcast Pet State / Position Update in Shared Garden
